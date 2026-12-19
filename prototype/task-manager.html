@@ -258,8 +258,15 @@ button{ color: inherit; }
   padding: 10px 8px 12px;
   background: var(--side-bg);
   border-right: 1px solid var(--border);
-  overflow: auto;
+  overflow: hidden auto;
+  transition: width .2s ease, padding .2s ease, border-color .2s ease;
   user-select: none;
+}
+.shell.side-collapsed .sidebar{
+  width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  border-right-color: transparent;
 }
 .side-nav{ display: flex; flex-direction: column; gap: 2px; }
 .side-item{
@@ -318,17 +325,25 @@ button{ color: inherit; }
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
+.page-left{ display: flex; align-items: center; gap: 10px; min-width: 0; }
+.side-toggle{
+  flex: none;
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.side-toggle:hover{ background: var(--hover); color: var(--text); }
+.side-toggle .ic{ transition: transform .2s ease; }
+.side-toggle .ic svg{ width: 15px; height: 15px; }
+.side-toggle.collapsed .ic{ transform: rotate(180deg); }
 .page-head{ display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .page-title{ font-size: 16px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
 .page-sub{ font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .page-tools{ flex: none; display: flex; align-items: center; gap: 8px; }
-.newtask-btn{
-  height: 28px;
-  padding: 0 11px;
-  font-size: 12.5px;
-  display: inline-flex; align-items: center; gap: 6px;
-}
-.newtask-btn .ic svg{ width: 12px; height: 12px; }
 .search{
   display: flex; align-items: center; gap: 6px;
   width: 228px; height: 28px;
@@ -639,6 +654,8 @@ button{ color: inherit; }
 /* ============ 状态栏 ============ */
 .statusbar{
   flex: none;
+  position: relative;
+  z-index: 70;
   height: 28px;
   display: flex; align-items: center; justify-content: space-between;
   gap: 12px;
@@ -648,12 +665,41 @@ button{ color: inherit; }
   color: var(--muted);
   font-size: 11.5px;
   white-space: nowrap;
-  overflow: hidden;
+  overflow: visible;
   user-select: none;
 }
-.sb-left, .sb-right{ display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sb-left, .sb-right{ display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
 .statusbar b{ color: var(--text-2); font-weight: 600; font-variant-numeric: tabular-nums; }
 .statusbar i{ width: 1px; height: 11px; background: var(--border-strong); display: inline-block; }
+
+/* 旧版菜单栏，弱化后放进状态栏中间 */
+.statusbar .menubar{
+  flex: none;
+  height: auto;
+  padding: 0;
+  gap: 2px;
+  background: transparent;
+  border: 0;
+  position: relative;
+  z-index: 90;
+}
+.statusbar .menubar .menu-trigger{
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+  border-radius: 4px;
+}
+.statusbar .menubar .menu-trigger:hover,
+.statusbar .menubar .menu.open .menu-trigger{
+  color: var(--text);
+  background: var(--hover);
+}
+.statusbar .dropdown{
+  top: auto;
+  bottom: calc(100% + 8px);
+  color: var(--text);
+}
 .demo-pill{
   font-size: 10.5px; line-height: 1.7;
   padding: 0 7px;
@@ -894,59 +940,9 @@ button{ color: inherit; }
     </div>
   </header>
 
-  <!-- 菜单栏 -->
-  <nav class="menubar" id="menubar" role="menubar" aria-label="主菜单">
-    <div class="menu" data-menu="file">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">文件</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
-        <div class="menu-sep" role="separator"></div>
-        <button class="mi" type="button" role="menuitem" data-action="quit"><span class="mi-check"></span><span class="mi-label">退出管理器</span></button>
-      </div>
-    </div>
-    <div class="menu" data-menu="options">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">选项</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitemcheckbox" aria-checked="false" data-action="toggle-top"><span class="mi-check"></span><span class="mi-label">总在最前</span></button>
-      </div>
-    </div>
-    <div class="menu" data-menu="view">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">查看</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitem" data-action="refresh"><span class="mi-check"></span><span class="mi-label">立即刷新</span><span class="mi-key">F5</span></button>
-        <div class="menu-sep" role="separator"></div>
-        <button class="mi" type="button" role="menuitemradio" aria-checked="false" data-action="view-compact"><span class="mi-check"></span><span class="mi-label">小图标</span></button>
-        <button class="mi" type="button" role="menuitemradio" aria-checked="true" data-action="view-detailed"><span class="mi-check"></span><span class="mi-label">详细列表</span></button>
-      </div>
-    </div>
-    <div class="menu" data-menu="power">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">关机</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitem" data-action="shutdown"><span class="mi-check"></span><span class="mi-label">关机…</span></button>
-        <button class="mi" type="button" role="menuitem" data-action="logoff"><span class="mi-check"></span><span class="mi-label">注销…</span></button>
-      </div>
-    </div>
-    <div class="menu" data-menu="help">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">帮助</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitem" data-action="about"><span class="mi-check"></span><span class="mi-label">关于任务管理器</span></button>
-      </div>
-    </div>
-    <div class="menu" data-menu="process">
-      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">进程</button>
-      <div class="dropdown" role="menu">
-        <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
-        <div class="menu-sep" role="separator"></div>
-        <button class="mi" type="button" role="menuitem" data-action="switch"><span class="mi-check"></span><span class="mi-label">切换到此进程</span></button>
-        <button class="mi" type="button" role="menuitem" data-action="kill"><span class="mi-check"></span><span class="mi-label">结束任务</span></button>
-        <button class="mi danger" type="button" role="menuitem" data-action="kill-tree"><span class="mi-check"></span><span class="mi-label">结束进程树</span></button>
-      </div>
-    </div>
-  </nav>
-
   <!-- 主体：左侧导航 + 右侧页面 -->
   <div class="shell">
-    <aside class="sidebar" aria-label="主导航">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
       <nav class="side-nav">
         <button class="side-item active" type="button" data-page="processes" aria-current="page"><span class="side-ico" data-icon="grid"></span><span>进程</span></button>
         <button class="side-item" type="button" data-page="perf"><span class="side-ico" data-icon="perf"></span><span>性能</span></button>
@@ -967,9 +963,12 @@ button{ color: inherit; }
     <div class="main-col">
       <!-- 右侧顶栏：原先的顶部子页签与搜索/刷新移到这里；导航改由左侧栏承担 -->
       <div class="pagebar">
-        <div class="page-head">
-          <span class="page-title" id="page-title">进程</span>
-          <span class="page-sub" id="page-sub">--</span>
+        <div class="page-left">
+          <button class="side-toggle" id="btn-side" type="button" title="收起侧栏" aria-label="收起侧栏" aria-expanded="true" aria-controls="sidebar"><span class="ic" id="ic-side"></span></button>
+          <div class="page-head">
+            <span class="page-title" id="page-title">进程</span>
+            <span class="page-sub" id="page-sub">--</span>
+          </div>
         </div>
         <div class="page-tools">
           <label class="search" id="search-wrap">
@@ -978,7 +977,6 @@ button{ color: inherit; }
             <button class="search-clear" id="filter-clear" type="button" aria-label="清除搜索" hidden><span class="ic" id="ic-clear"></span></button>
           </label>
           <button class="icon-btn" id="btn-refresh" type="button" title="立即刷新 (F5)" aria-label="立即刷新"><span class="ic" id="ic-refresh"></span></button>
-          <button class="btn primary newtask-btn" id="btn-new-task" type="button" data-action="new-task"><span class="ic" id="ic-new"></span>新建任务</button>
         </div>
       </div>
 
@@ -1122,6 +1120,57 @@ button{ color: inherit; }
       <span>CPU <b id="sb-cpu">--</b></span><i></i>
       <span>内存 <b id="sb-mem">--</b></span>
     </div>
+
+    <!-- 旧版任务管理器的菜单栏：按作业要求保留，收进状态栏中间，弱化显示 -->
+    <nav class="menubar status-menus" id="menubar" role="menubar" aria-label="主菜单">
+      <div class="menu" data-menu="file">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">文件</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
+          <div class="menu-sep" role="separator"></div>
+          <button class="mi" type="button" role="menuitem" data-action="quit"><span class="mi-check"></span><span class="mi-label">退出管理器</span></button>
+        </div>
+      </div>
+      <div class="menu" data-menu="options">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">选项</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitemcheckbox" aria-checked="false" data-action="toggle-top"><span class="mi-check"></span><span class="mi-label">总在最前</span></button>
+        </div>
+      </div>
+      <div class="menu" data-menu="view">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">查看</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitem" data-action="refresh"><span class="mi-check"></span><span class="mi-label">立即刷新</span><span class="mi-key">F5</span></button>
+          <div class="menu-sep" role="separator"></div>
+          <button class="mi" type="button" role="menuitemradio" aria-checked="false" data-action="view-compact"><span class="mi-check"></span><span class="mi-label">小图标</span></button>
+          <button class="mi" type="button" role="menuitemradio" aria-checked="true" data-action="view-detailed"><span class="mi-check"></span><span class="mi-label">详细列表</span></button>
+        </div>
+      </div>
+      <div class="menu" data-menu="power">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">关机</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitem" data-action="shutdown"><span class="mi-check"></span><span class="mi-label">关机…</span></button>
+          <button class="mi" type="button" role="menuitem" data-action="logoff"><span class="mi-check"></span><span class="mi-label">注销…</span></button>
+        </div>
+      </div>
+      <div class="menu" data-menu="help">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">帮助</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitem" data-action="about"><span class="mi-check"></span><span class="mi-label">关于任务管理器</span></button>
+        </div>
+      </div>
+      <div class="menu" data-menu="process">
+        <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">进程</button>
+        <div class="dropdown" role="menu">
+          <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
+          <div class="menu-sep" role="separator"></div>
+          <button class="mi" type="button" role="menuitem" data-action="switch"><span class="mi-check"></span><span class="mi-label">切换到此进程</span></button>
+          <button class="mi" type="button" role="menuitem" data-action="kill"><span class="mi-check"></span><span class="mi-label">结束任务</span></button>
+          <button class="mi danger" type="button" role="menuitem" data-action="kill-tree"><span class="mi-check"></span><span class="mi-label">结束进程树</span></button>
+        </div>
+      </div>
+    </nav>
+
     <div class="sb-right">
       <span>用户 <b>YG · 管理员</b></span><i></i>
       <span>刷新于 <b id="sb-time">--:--:--</b></span>
@@ -1223,7 +1272,7 @@ button{ color: inherit; }
     restore: svg('<rect x="3" y="5" width="8.5" height="8.5" rx="1.2"/><path d="M5.5 5V3.5A1.5 1.5 0 0 1 7 2h5.5A1.5 1.5 0 0 1 14 3.5V9a1.5 1.5 0 0 1-1.5 1.5H11"/>'),
     power: svg('<path d="M8 1.8v6"/><path d="M4.2 4.2a5.6 5.6 0 1 0 7.6 0"/>'),
     logout: svg('<path d="M6 2.4h6.2A1.6 1.6 0 0 1 13.8 4v8a1.6 1.6 0 0 1-1.6 1.6H6"/><path d="M8.6 8H2M4.8 5.6 2.4 8l2.4 2.4"/>'),
-    plus: svg('<path d="M8 3v10M3 8h10"/>'),
+    panel: svg('<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6.2 2.8v10.4"/><path d="m10.3 6.1-1.9 1.9 1.9 1.9"/>'),
     // 左侧导航图标
     grid: svg('<rect x="2" y="2" width="5" height="7" rx="1"/><rect x="9" y="2" width="5" height="4.5" rx="1"/><rect x="9" y="8.5" width="5" height="5.5" rx="1"/><rect x="2" y="11" width="5" height="3" rx="1"/>'),
     perf: svg('<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M4 9h2l1.2-3 2 6 1.2-3H12"/>'),
@@ -1351,6 +1400,7 @@ button{ color: inherit; }
     detailed: true,
     alwaysOnTop: false,
     activePage: 'processes',
+    sidebarCollapsed: false,
     startup: STARTUP_SEED.map((s) => ({ ...s })),
     minimized: false,
     maximized: false,
@@ -1381,7 +1431,9 @@ button{ color: inherit; }
     viewPerf: $('#view-perf'),
     pageTitle: $('#page-title'),
     pageSub: $('#page-sub'),
-    btnNewTask: $('#btn-new-task'),
+    shell: $('.shell'),
+    sidebar: $('#sidebar'),
+    btnSide: $('#btn-side'),
     historyTable: $('#history-table'),
     startupTable: $('#startup-table'),
     usersTable: $('#users-table'),
@@ -2309,7 +2361,6 @@ button{ color: inherit; }
     els.pageTitle.textContent = PAGE_TITLES[page];
     const procPages = page === 'processes' || page === 'details';
     els.searchWrap.hidden = !procPages;
-    els.btnNewTask.hidden = !procPages;
     renderAll();
     if (page === 'perf') requestAnimationFrame(() => { renderPerf(); drawCharts(); });
   }
@@ -2320,6 +2371,18 @@ button{ color: inherit; }
     updateMenuChecks();
     renderAll();
     toast(detailed ? '已切换到详细列表' : '已切换到小图标视图');
+  }
+
+  function toggleSidebar() {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    const collapsed = state.sidebarCollapsed;
+    els.shell.classList.toggle('side-collapsed', collapsed);
+    els.sidebar.toggleAttribute('inert', collapsed);
+    els.sidebar.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
+    els.btnSide.classList.toggle('collapsed', collapsed);
+    els.btnSide.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    els.btnSide.setAttribute('aria-label', collapsed ? '展开侧栏' : '收起侧栏');
+    els.btnSide.title = collapsed ? '展开侧栏' : '收起侧栏';
   }
 
   function toggleAlwaysOnTop() {
@@ -2439,6 +2502,9 @@ button{ color: inherit; }
     // 刷新
     els.btnRefresh.addEventListener('click', doRefresh);
 
+    // 左侧导航收起 / 展开
+    els.btnSide.addEventListener('click', toggleSidebar);
+
     // 进程表格点击/双击/右键（"进程" 与 "详细信息" 两页共用）
     // 事件委托挂在表容器上，表头和行由 JS 重绘也不受影响
     for (const [table, kind] of [[els.ptable, 'processes'], [els.detailTable, 'details']]) {
@@ -2536,7 +2602,7 @@ button{ color: inherit; }
     $('#ic-search').innerHTML = ICON.search;
     $('#ic-clear').innerHTML = ICON.x;
     $('#ic-refresh').innerHTML = ICON.refresh;
-    $('#ic-new').innerHTML = ICON.plus;
+    $('#ic-side').innerHTML = ICON.panel;
     $$('[data-icon]').forEach((el) => { el.innerHTML = ICON[el.dataset.icon] || ''; });
     els.toastIc.innerHTML = ICON.check;
     els.pinChip.innerHTML = `${ICON.pin}已置顶`;

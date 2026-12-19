@@ -1,0 +1,14 @@
+[package]
+name = "flick-task-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "task-manager"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+tm-cpui.workspace = true
+tm-metrics.workspace = true

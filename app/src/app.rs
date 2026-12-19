@@ -1,0 +1,2084 @@
+//! Task manager state, sampling bridge and CPUI interface.
+//!
+//! Threading model:
+//! - UI thread owns `TaskManagerApp`; `App::ui` only reads the latest snapshot.
+//! - One sampler thread samples at ~1 Hz into `Shared`, then calls `Waker::wake`.
+//! - `App::update` (runs on wake) folds the new snapshot into derived state
+//!   (charts, app history, user groups) before the window draws.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cpui::{
+    Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Side, Shortcut, Sort,
+    TableColumn, Ui, Waker,
+};
+use tm_cpui::widgets::{gb, mb, stat_card, stat_pair};
+use tm_cpui::Page;
+use tm_metrics::{self as sys, ProcessInfo, Snapshot};
+
+const CPU_CHART: u32 = 0x2f6fed;
+const MEM_CHART: u32 = 0x7c5cff;
+
+// ---------------------------------------------------------------------------
+// Sampling bridge
+// ---------------------------------------------------------------------------
+
+struct Shared {
+    snapshot: Mutex<Snapshot>,
+    generation: AtomicU64,
+}
+
+enum SamplerCommand {
+    Refresh,
+    SetInterval(u64),
+}
+
+fn apply_command(command: SamplerCommand, interval_ms: &mut u64) {
+    if let SamplerCommand::SetInterval(ms) = command {
+        *interval_ms = ms.clamp(250, 60_000);
+    }
+}
+
+fn sampler_loop(shared: Arc<Shared>, rx: Receiver<SamplerCommand>, waker: Waker) {
+    let mut sampler = sys::Sampler::new();
+    let mut interval_ms = 1000u64;
+    loop {
+        let snapshot = sampler.sample();
+        if let Ok(mut current) = shared.snapshot.lock() {
+            *current = snapshot;
+            shared.generation.fetch_add(1, AtomicOrdering::Release);
+        }
+        waker.wake();
+        match rx.recv_timeout(Duration::from_millis(interval_ms)) {
+            Ok(command) => {
+                apply_command(command, &mut interval_ms);
+                while let Ok(command) = rx.try_recv() {
+                    apply_command(command, &mut interval_ms);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Derived state
+// ---------------------------------------------------------------------------
+
+struct AppHistory {
+    name: String,
+    cpu_secs: f64,
+    mem_sum: f64,
+    samples: u32,
+    peak: u64,
+    procs: u32,
+}
+
+struct UserRow {
+    name: String,
+    cpu: f32,
+    memory: u64,
+    count: u32,
+}
+
+#[derive(Clone, Copy)]
+enum ConfirmAction {
+    Kill { pid: u32, tree: bool },
+    Shutdown,
+    Logoff,
+}
+
+/// Identity of the selected row, independent of its current sorted position.
+#[derive(Clone, PartialEq, Eq)]
+enum RowIdentity {
+    Proc { pid: u32, create_time: u64 },
+    Group(String),
+}
+
+/// One aggregated group of processes that share an image name.
+struct GroupView {
+    /// Lowercased image name, used as the grouping key and expansion key.
+    key: String,
+    name: String,
+    count: usize,
+    cpu: f32,
+    memory: u64,
+    threads: u32,
+    user: String,
+    status: sys::ProcessStatus,
+    first_pid: u32,
+    /// Process index (into the snapshot) used for the group's icon/description.
+    first: usize,
+    /// Process indexes in current sorted order.
+    members: Vec<usize>,
+    expanded: bool,
+}
+
+/// A flattened display row for the grouped processes view.
+#[derive(Clone, Copy)]
+enum ProcRow {
+    Group { group: usize, collapsed: bool },
+    Child { group: usize, proc_index: usize },
+    Single { proc_index: usize },
+}
+
+/// Everything the table cells need for one display row.
+struct RowDisplay<'a> {
+    icon_bitmap: Option<&'a Bitmap>,
+    icon_fallback: IconName,
+    name: &'a str,
+    count: Option<usize>,
+    group_index: Option<usize>,
+    expanded: bool,
+    indent: bool,
+    status: &'static str,
+    pid: Option<u32>,
+    cpu: f32,
+    mem: u64,
+    threads: u32,
+    user: &'a str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableMode {
+    ProcessesDetailed,
+    ProcessesCompact,
+    Details,
+}
+
+#[derive(Clone, Copy)]
+enum SortKey {
+    Name,
+    Status,
+    Pid,
+    Cpu,
+    Mem,
+    Threads,
+    User,
+    Description,
+}
+
+// ---------------------------------------------------------------------------
+// App
+// ---------------------------------------------------------------------------
+
+pub struct TaskManagerApp {
+    page: Page,
+    sidebar_collapsed: bool,
+    detailed: bool,
+    always_on_top: bool,
+    filter: String,
+    task_input: String,
+    task_elevated: bool,
+    refresh_ms: u64,
+    appearance: Appearance,
+
+    shared: Arc<Shared>,
+    commands: Option<Sender<SamplerCommand>>,
+    started: bool,
+    last_gen: u64,
+
+    proc_sort: Option<Sort>,
+    proc_sort_seen: Option<Sort>,
+    proc_groups: Vec<GroupView>,
+    proc_rows: Vec<ProcRow>,
+    expanded_groups: HashSet<String>,
+    needs_proc_order: bool,
+    detail_sort: Option<Sort>,
+    detail_sort_seen: Option<Sort>,
+    detail_order: Vec<usize>,
+    needs_detail_order: bool,
+    sel_identity: Option<RowIdentity>,
+    proc_selected_row: Option<usize>,
+    detail_selected_row: Option<usize>,
+    selected_pid: Option<u32>,
+    icons: HashMap<String, Option<Bitmap>>,
+
+    cpu_hist: [f32; 60],
+    mem_hist: [f32; 60],
+    history: Vec<AppHistory>,
+    prev_cpu_times: HashMap<(u32, u64), f64>,
+    user_rows: Vec<UserRow>,
+
+    pending_confirm: Option<ConfirmAction>,
+    notice: Option<(String, bool)>,
+}
+
+impl TaskManagerApp {
+    pub fn new() -> Self {
+        // Dev helper for screenshots/tests: start on another page with TM_PAGE=perf etc.
+        let page = match std::env::var("TM_PAGE").as_deref() {
+            Ok("perf") | Ok("performance") => Page::Performance,
+            Ok("history") => Page::History,
+            Ok("startup") => Page::Startup,
+            Ok("users") => Page::Users,
+            Ok("details") => Page::Details,
+            Ok("services") => Page::Services,
+            Ok("settings") => Page::Settings,
+            _ => Page::Processes,
+        };
+        TaskManagerApp {
+            page,
+            sidebar_collapsed: false,
+            detailed: true,
+            always_on_top: false,
+            filter: String::new(),
+            task_input: String::new(),
+            task_elevated: false,
+            refresh_ms: 1000,
+            appearance: Appearance::System,
+            shared: Arc::new(Shared {
+                snapshot: Mutex::new(Snapshot::default()),
+                generation: AtomicU64::new(0),
+            }),
+            commands: None,
+            started: false,
+            last_gen: 0,
+            // Default sort: CPU descending. Column indexes match the tables
+            // declared in `process_table` / `details_page`.
+            proc_sort: Some(Sort::descending(3)),
+            proc_sort_seen: None,
+            proc_groups: Vec::new(),
+            proc_rows: Vec::new(),
+            expanded_groups: HashSet::new(),
+            needs_proc_order: true,
+            detail_sort: Some(Sort::descending(4)),
+            detail_sort_seen: None,
+            detail_order: Vec::new(),
+            needs_detail_order: true,
+            sel_identity: None,
+            proc_selected_row: None,
+            detail_selected_row: None,
+            selected_pid: None,
+            icons: HashMap::new(),
+            cpu_hist: [0.0; 60],
+            mem_hist: [0.0; 60],
+            history: Vec::new(),
+            prev_cpu_times: HashMap::new(),
+            user_rows: Vec::new(),
+            pending_confirm: None,
+            notice: None,
+        }
+    }
+
+    fn ensure_started(&mut self, app: &mut AppControl<'_>) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        let (tx, rx) = mpsc::channel();
+        self.commands = Some(tx);
+        let shared = Arc::clone(&self.shared);
+        let waker = app.waker();
+        let _ = std::thread::Builder::new()
+            .name("tm-sampler".into())
+            .stack_size(256 * 1024)
+            .spawn(move || sampler_loop(shared, rx, waker));
+    }
+
+    fn request_refresh(&self) {
+        if let Some(tx) = &self.commands {
+            let _ = tx.send(SamplerCommand::Refresh);
+        }
+    }
+
+    /// Folds a new snapshot into derived state that lives on the app side.
+    fn on_snapshot(&mut self, first: bool) {
+        let shared = Arc::clone(&self.shared);
+        let Ok(data) = shared.snapshot.lock() else {
+            return;
+        };
+
+        let cpu = data.cpu_percent.clamp(0.0, 100.0);
+        let mem_pct = mem_percent(&data);
+        if first {
+            self.cpu_hist = [cpu; 60];
+            self.mem_hist = [mem_pct; 60];
+        } else {
+            self.cpu_hist.copy_within(1.., 0);
+            self.cpu_hist[59] = cpu;
+            self.mem_hist.copy_within(1.., 0);
+            self.mem_hist[59] = mem_pct;
+        }
+
+        // Application history since this run started.
+        for h in &mut self.history {
+            h.procs = 0;
+        }
+        for p in &data.processes {
+            let key = (p.pid, p.create_time);
+            let prev = self.prev_cpu_times.insert(key, p.cpu_time_secs);
+            let index = match self.history.iter().position(|h| h.name == p.name) {
+                Some(i) => i,
+                None => {
+                    self.history.push(AppHistory {
+                        name: p.name.clone(),
+                        cpu_secs: 0.0,
+                        mem_sum: 0.0,
+                        samples: 0,
+                        peak: 0,
+                        procs: 0,
+                    });
+                    self.history.len() - 1
+                }
+            };
+            let h = &mut self.history[index];
+            h.procs += 1;
+            h.mem_sum += p.memory as f64;
+            h.samples += 1;
+            h.peak = h.peak.max(p.memory);
+            if let Some(prev) = prev {
+                let delta = p.cpu_time_secs - prev;
+                if delta > 0.0 {
+                    h.cpu_secs += delta;
+                }
+            }
+        }
+        if self.prev_cpu_times.len() > 2048 {
+            let present: std::collections::HashSet<(u32, u64)> = data
+                .processes
+                .iter()
+                .map(|p| (p.pid, p.create_time))
+                .collect();
+            self.prev_cpu_times.retain(|k, _| present.contains(k));
+        }
+        self.history
+            .sort_by(|a, b| b.cpu_secs.total_cmp(&a.cpu_secs));
+
+        // Users grouped from their processes.
+        self.user_rows.clear();
+        for p in &data.processes {
+            let name = if p.user.is_empty() { "—" } else { p.user.as_str() };
+            match self.user_rows.iter_mut().find(|u| u.name == name) {
+                Some(row) => {
+                    row.cpu += p.cpu_percent;
+                    row.memory = row.memory.saturating_add(p.memory);
+                    row.count += 1;
+                }
+                None => self.user_rows.push(UserRow {
+                    name: name.to_string(),
+                    cpu: p.cpu_percent,
+                    memory: p.memory,
+                    count: 1,
+                }),
+            }
+        }
+        self.user_rows.sort_by(|a, b| b.memory.cmp(&a.memory));
+
+        self.ensure_icons(&data);
+        self.needs_proc_order = true;
+        self.needs_detail_order = true;
+    }
+
+    fn ensure_views(&mut self, data: &Snapshot) {
+        let proc_dirty = self.needs_proc_order || self.proc_sort != self.proc_sort_seen;
+        if proc_dirty {
+            self.rebuild_proc_view(data);
+            self.proc_sort_seen = self.proc_sort;
+            self.needs_proc_order = false;
+        }
+        let detail_dirty = self.needs_detail_order || self.detail_sort != self.detail_sort_seen;
+        if detail_dirty {
+            self.rebuild_detail_view(data);
+            self.detail_sort_seen = self.detail_sort;
+            self.needs_detail_order = false;
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.sel_identity = None;
+        self.selected_pid = None;
+        self.proc_selected_row = None;
+        self.detail_selected_row = None;
+    }
+
+    fn ensure_icons(&mut self, data: &Snapshot) {
+        for p in &data.processes {
+            let key = icon_key(p);
+            if !self.icons.contains_key(key) {
+                let bitmap = sys::icon_rgba(key)
+                    .and_then(|(w, h, rgba)| Bitmap::from_rgba(w, h, rgba));
+                self.icons.insert(key.to_string(), bitmap);
+            }
+        }
+    }
+
+    /// Rebuilds the grouped rows for the 进程 page. If a row is selected, its
+    /// whole group block (or single row) is put back at the same row index so
+    /// CPUI's table does not auto-scroll to it on every refresh.
+    fn rebuild_proc_view(&mut self, data: &Snapshot) {
+        let mode = if self.detailed {
+            TableMode::ProcessesDetailed
+        } else {
+            TableMode::ProcessesCompact
+        };
+        let query = self.filter.trim();
+        let pid_query: Option<u32> = query.parse().ok();
+
+        let mut groups: Vec<GroupView> = Vec::new();
+        let mut group_index: HashMap<String, usize> = HashMap::new();
+        for (pi, p) in data.processes.iter().enumerate() {
+            if !query.is_empty() {
+                let name_match = contains_ci(&p.name, query);
+                let user_match = !p.user.is_empty() && contains_ci(&p.user, query);
+                let pid_match = pid_query == Some(p.pid);
+                if !(name_match || user_match || pid_match) {
+                    continue;
+                }
+            }
+            let key = p.name.to_lowercase();
+            let gi = match group_index.get(&key) {
+                Some(&gi) => gi,
+                None => {
+                    let gi = groups.len();
+                    group_index.insert(key.clone(), gi);
+                    groups.push(GroupView {
+                        key,
+                        name: p.name.clone(),
+                        count: 0,
+                        cpu: 0.0,
+                        memory: 0,
+                        threads: 0,
+                        user: p.user.clone(),
+                        status: p.status,
+                        first_pid: p.pid,
+                        first: pi,
+                        members: Vec::new(),
+                        expanded: false,
+                    });
+                    gi
+                }
+            };
+            let g = &mut groups[gi];
+            if g.count == 0 {
+                g.user = p.user.clone();
+            } else if g.user != p.user {
+                g.user = "多用户".to_string();
+            }
+            g.count += 1;
+            g.cpu += p.cpu_percent;
+            g.memory = g.memory.saturating_add(p.memory);
+            g.threads = g.threads.saturating_add(p.threads);
+            g.members.push(pi);
+        }
+        for g in &mut groups {
+            g.expanded = self.expanded_groups.contains(&g.key);
+        }
+        if let Some(sort) = self.proc_sort {
+            let key = sort_key(mode, sort.column);
+            groups.sort_by(|a, b| sort.order(cmp_group(key, a, b)));
+            for g in &mut groups {
+                g.members.sort_by(|&ia, &ib| {
+                    sort.order(cmp_key(key, &data.processes[ia], &data.processes[ib]))
+                });
+            }
+        }
+
+        let mut rows: Vec<ProcRow> = Vec::with_capacity(groups.len());
+        for (gi, g) in groups.iter().enumerate() {
+            if g.count == 1 {
+                rows.push(ProcRow::Single {
+                    proc_index: g.members[0],
+                });
+            } else {
+                rows.push(ProcRow::Group {
+                    group: gi,
+                    collapsed: !g.expanded,
+                });
+                if g.expanded {
+                    for &pi in &g.members {
+                        rows.push(ProcRow::Child {
+                            group: gi,
+                            proc_index: pi,
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut pinned: Option<usize> = None;
+        if let Some(identity) = self.sel_identity.clone() {
+            let found = rows
+                .iter()
+                .position(|row| row_matches_identity(row, &identity, &groups, data));
+            match found {
+                Some(pos) => {
+                    if let Some(old) = self.proc_selected_row {
+                        match rows[pos] {
+                            ProcRow::Group { group, .. } | ProcRow::Child { group, .. } => {
+                                // Move the whole group block so parent and children stay
+                                // together, but the selected row lands at its old index.
+                                let mut start = pos;
+                                while start > 0 && row_group(&rows[start - 1]) == Some(group) {
+                                    start -= 1;
+                                }
+                                let mut end = pos + 1;
+                                while end < rows.len() && row_group(&rows[end]) == Some(group) {
+                                    end += 1;
+                                }
+                                let offset = pos - start;
+                                let block: Vec<ProcRow> = rows.drain(start..end).collect();
+                                let insert_at = old.saturating_sub(offset).min(rows.len());
+                                rows.splice(insert_at..insert_at, block);
+                                pinned = Some(insert_at + offset);
+                            }
+                            ProcRow::Single { .. } => {
+                                let row = rows.remove(pos);
+                                let insert_at = old.min(rows.len());
+                                rows.insert(insert_at, row);
+                                pinned = Some(insert_at);
+                            }
+                        }
+                    } else {
+                        pinned = Some(pos);
+                    }
+                }
+                None => self.clear_selection(),
+            }
+        }
+
+        self.proc_groups = groups;
+        self.proc_rows = rows;
+        self.proc_selected_row = pinned;
+    }
+
+    /// Rebuilds the flat sorted list for the 详细信息 page. A selected process
+    /// is pinned at its previous row index for the same reason as above.
+    fn rebuild_detail_view(&mut self, data: &Snapshot) {
+        rebuild_order(
+            data,
+            &self.filter,
+            TableMode::Details,
+            self.detail_sort,
+            &mut self.detail_order,
+        );
+        let mut pinned = None;
+        if let Some(RowIdentity::Proc { pid, create_time }) = self.sel_identity.clone() {
+            let found = self.detail_order.iter().position(|&pi| {
+                let p = &data.processes[pi];
+                p.pid == pid && p.create_time == create_time
+            });
+            match found {
+                Some(pos) => {
+                    let mut final_pos = pos;
+                    if let Some(old) = self.detail_selected_row {
+                        if old < self.detail_order.len() && old != pos {
+                            let row = self.detail_order.remove(pos);
+                            self.detail_order.insert(old, row);
+                            final_pos = old;
+                        }
+                    }
+                    pinned = Some(final_pos);
+                }
+                None => self.clear_selection(),
+            }
+        }
+        self.detail_selected_row = pinned;
+    }
+
+    fn set_view(&mut self, detailed: bool) {
+        if self.detailed == detailed {
+            return;
+        }
+        self.detailed = detailed;
+        // The CPU column differs between the two layouts (3 vs 2).
+        self.proc_sort = Some(Sort::descending(if detailed { 3 } else { 2 }));
+        self.needs_proc_order = true;
+    }
+
+    // -----------------------------------------------------------------------
+    // UI
+    // -----------------------------------------------------------------------
+
+    fn ui_frame(&mut self, ui: &mut Ui<'_>) {
+        let f5 = ui.key_pressed(Key::F5);
+        let ctrl_n = ui
+            .input()
+            .shortcuts
+            .iter()
+            .any(|s| *s == Shortcut::command('n'));
+        let modal_open = ui.is_dialog_open("new-task")
+            || ui.is_dialog_open("confirm")
+            || ui.is_dialog_open("about");
+        if f5 && !modal_open {
+            self.request_refresh();
+            self.notice = Some(("正在刷新…".to_string(), true));
+        }
+        if ctrl_n && !modal_open {
+            self.task_input.clear();
+            self.task_elevated = false;
+            ui.open_dialog("new-task");
+        }
+        // Esc clears the selection so live sorting can resume.
+        if !modal_open && self.sel_identity.is_some() && ui.key_pressed(Key::Escape) {
+            self.clear_selection();
+            self.needs_proc_order = true;
+            self.needs_detail_order = true;
+        }
+
+        let shared = Arc::clone(&self.shared);
+        let guard = shared
+            .snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let data: &Snapshot = &guard;
+
+        self.ensure_views(data);
+
+        // Explicit widths here: CPUI's fill only distributes space the parent
+        // already has, so the shell columns are pinned to the window size.
+        let (win_w, win_h) = ui.window_size();
+        let status_h = 30.0;
+        let main_h = (win_h - status_h).max(0.0);
+        let side_w = 196.0;
+        ui.column().w(win_w).h(win_h).gap(0.0).children(|ui| {
+            ui.row().w(win_w).h(main_h).gap(0.0).children(|ui| {
+                if !self.sidebar_collapsed {
+                    tm_cpui::nav::sidebar(ui, &mut self.page);
+                }
+                let main_w = if self.sidebar_collapsed {
+                    win_w
+                } else {
+                    (win_w - side_w).max(0.0)
+                };
+                ui.column().w(main_w).h(main_h).gap(0.0).children(|ui| {
+                    self.page_bar(ui, data);
+                    let page = self.page;
+                    let content_h = (main_h - 52.0).max(0.0);
+                    ui.column()
+                        .w_fill()
+                        .h(content_h)
+                        .gap(10.0)
+                        .p(12.0)
+                        .children(|ui| match page {
+                            Page::Processes => self.processes_page(ui, data),
+                            Page::Performance => self.performance_page(ui, data),
+                            Page::History => self.history_page(ui, data),
+                            Page::Startup => self.startup_page(ui, data),
+                            Page::Users => self.users_page(ui, data),
+                            Page::Details => self.details_page(ui, data),
+                            Page::Services => self.services_page(ui, data),
+                            Page::Settings => self.settings_page(ui),
+                        });
+                });
+            });
+            self.status_bar(ui, data);
+        });
+
+        self.dialogs(ui, data);
+
+        if let Some((message, ok)) = self.notice.take() {
+            if ok {
+                ui.toast(message).success();
+            } else {
+                ui.toast(message).danger();
+            }
+        }
+    }
+
+    fn page_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let surface = ui.theme().surface;
+        ui.row()
+            .w_fill()
+            .h(52.0)
+            .px(12.0)
+            .gap(10.0)
+            .items_center()
+            .bg(surface)
+            .bordered()
+            .children(|ui| {
+                let toggle_icon = if self.sidebar_collapsed {
+                    IconName::Sidebar
+                } else {
+                    IconName::SidebarCollapsed
+                };
+                let tip = if self.sidebar_collapsed {
+                    "展开侧栏"
+                } else {
+                    "收起侧栏"
+                };
+                if ui
+                    .button("侧栏")
+                    .icon(toggle_icon)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(tip)
+                    .clicked()
+                {
+                    self.sidebar_collapsed = !self.sidebar_collapsed;
+                }
+
+                ui.text(self.page.title()).font_bold();
+                match self.page {
+                    Page::Processes => {
+                        ui.text(format_args!(
+                            "{} 个进程 · 每 {}刷新",
+                            data.process_count,
+                            refresh_text(self.refresh_ms)
+                        ))
+                        .text_sm()
+                        .muted();
+                    }
+                    Page::Performance => {
+                        ui.text(format_args!(
+                            "实时系统性能 · 每 {}刷新",
+                            refresh_text(self.refresh_ms)
+                        ))
+                        .text_sm()
+                        .muted();
+                    }
+                    Page::History => {
+                        ui.text("本次运行期间的应用占用").text_sm().muted();
+                    }
+                    Page::Startup => {
+                        ui.text(format_args!(
+                            "已启用 {} 项，共 {} 项 · 只读展示",
+                            data.startup.iter().filter(|s| s.enabled).count(),
+                            data.startup.len()
+                        ))
+                        .text_sm()
+                        .muted();
+                    }
+                    Page::Users => {
+                        ui.text("当前登录用户与进程分组").text_sm().muted();
+                    }
+                    Page::Details => {
+                        ui.text(format_args!("{} 个进程 · 详细信息", data.process_count))
+                            .text_sm()
+                            .muted();
+                    }
+                    Page::Services => {
+                        ui.text(format_args!(
+                            "{} 个服务正在运行，共 {} 个",
+                            data.services.iter().filter(|s| s.running).count(),
+                            data.services.len()
+                        ))
+                        .text_sm()
+                        .muted();
+                    }
+                    Page::Settings => {
+                        ui.text("刷新频率与外观").text_sm().muted();
+                    }
+                }
+                ui.spacer();
+
+                if matches!(self.page, Page::Processes | Page::Details) {
+                    let changed = ui
+                        .text_input(&mut self.filter)
+                        .placeholder("搜索名称、PID 或用户")
+                        .w(220.0)
+                        .changed();
+                    if changed {
+                        self.needs_proc_order = true;
+                        self.needs_detail_order = true;
+                    }
+                }
+                if ui
+                    .button("刷新")
+                    .icon(IconName::Refresh)
+                    .ghost()
+                    .small()
+                    .tooltip("立即刷新 (F5)")
+                    .clicked()
+                {
+                    self.request_refresh();
+                    self.notice = Some(("正在刷新…".to_string(), true));
+                }
+            });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let surface = ui.theme().surface;
+        ui.row()
+            .w_fill()
+            .h(30.0)
+            .px(10.0)
+            .gap(10.0)
+            .items_center()
+            .bg(surface)
+            .bordered()
+            .children(|ui| {
+                ui.text(format_args!(
+                    "进程 {} · CPU {:.0}% · 内存 {:.0}%",
+                    data.process_count,
+                    data.cpu_percent,
+                    mem_percent(data)
+                ))
+                .text_sm()
+                .muted();
+                ui.spacer();
+                self.classic_menus(ui);
+                ui.spacer();
+                ui.text(format_args!(
+                    "用户 {}{} · 每 {}刷新",
+                    data.user_name,
+                    if data.elevated { " · 管理员" } else { "" },
+                    refresh_text(self.refresh_ms)
+                ))
+                .text_sm()
+                .muted();
+            });
+    }
+
+    /// The homework-required legacy menu set, folded into one unobtrusive
+    /// status-bar dropdown.
+    fn classic_menus(&mut self, ui: &mut Ui<'_>) {
+        let trigger = ui
+            .button("经典菜单")
+            .icon(IconName::More)
+            .ghost()
+            .small()
+            .tooltip("文件 / 选项 / 查看 / 关机 / 帮助 / 进程")
+            .response();
+
+        ui.dropdown_menu(&trigger)
+            .side(Side::Top)
+            .align(Align::Center)
+            .children(|ui| {
+                ui.submenu("文件").children(|ui| {
+                    if ui.menu_item("新建任务…").clicked() {
+                        self.task_input.clear();
+                        self.task_elevated = false;
+                        ui.open_dialog("new-task");
+                    }
+                    ui.menu_separator();
+                    if ui.menu_item("退出管理器").clicked() {
+                        ui.quit();
+                    }
+                });
+                ui.submenu("选项").children(|ui| {
+                    if ui
+                        .menu_item("总在最前")
+                        .checked(self.always_on_top)
+                        .clicked()
+                    {
+                        self.always_on_top = !self.always_on_top;
+                        ui.set_always_on_top(self.always_on_top);
+                    }
+                });
+                ui.submenu("查看").children(|ui| {
+                    if ui.menu_item("立即刷新").clicked() {
+                        self.request_refresh();
+                        self.notice = Some(("正在刷新…".to_string(), true));
+                    }
+                    ui.menu_separator();
+                    if ui
+                        .menu_item("小图标")
+                        .checked(!self.detailed)
+                        .clicked()
+                    {
+                        self.set_view(false);
+                        self.notice = Some(("已切换到小图标视图".to_string(), true));
+                    }
+                    if ui
+                        .menu_item("详细列表")
+                        .checked(self.detailed)
+                        .clicked()
+                    {
+                        self.set_view(true);
+                        self.notice = Some(("已切换到详细列表".to_string(), true));
+                    }
+                });
+                ui.submenu("关机").children(|ui| {
+                    if ui.menu_item("关机…").clicked() {
+                        self.pending_confirm = Some(ConfirmAction::Shutdown);
+                        ui.open_dialog("confirm");
+                    }
+                    if ui.menu_item("注销…").clicked() {
+                        self.pending_confirm = Some(ConfirmAction::Logoff);
+                        ui.open_dialog("confirm");
+                    }
+                });
+                ui.submenu("帮助").children(|ui| {
+                    if ui.menu_item("关于任务管理器").clicked() {
+                        ui.open_dialog("about");
+                    }
+                });
+                ui.submenu("进程").children(|ui| {
+                    if ui.menu_item("新建任务…").clicked() {
+                        self.task_input.clear();
+                        self.task_elevated = false;
+                        ui.open_dialog("new-task");
+                    }
+                    ui.menu_separator();
+                    let has_selection = self.selected_pid.is_some();
+                    if ui
+                        .menu_item("切换到此进程")
+                        .disabled(!has_selection)
+                        .clicked()
+                    {
+                        if let Some(pid) = self.selected_pid {
+                            match sys::ops::switch_to(pid) {
+                                Ok(()) => self.notice = Some((format!("已切换到 PID {pid}"), true)),
+                                Err(e) => self.notice = Some((e, false)),
+                            }
+                        }
+                    }
+                    if ui
+                        .menu_item("结束任务")
+                        .disabled(!has_selection)
+                        .clicked()
+                    {
+                        if let Some(pid) = self.selected_pid {
+                            self.pending_confirm = Some(ConfirmAction::Kill { pid, tree: false });
+                            ui.open_dialog("confirm");
+                        }
+                    }
+                    if ui
+                        .menu_item("结束进程树")
+                        .disabled(!has_selection)
+                        .clicked()
+                    {
+                        if let Some(pid) = self.selected_pid {
+                            self.pending_confirm = Some(ConfirmAction::Kill { pid, tree: true });
+                            ui.open_dialog("confirm");
+                        }
+                    }
+                });
+            });
+    }
+
+    // -----------------------------------------------------------------------
+    // Pages
+    // -----------------------------------------------------------------------
+
+    fn processes_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let mem_pct = mem_percent(data);
+        let used_gb = gb(data.memory_used);
+        let total_gb = gb(data.memory_total);
+
+        ui.row().w_fill().gap(8.0).children(|ui| {
+            stat_card(
+                ui,
+                IconName::Layers,
+                "进程",
+                |ui| {
+                    ui.text(format_args!("{}", data.process_count)).font_bold();
+                },
+                |ui| {
+                    ui.text("所有进程").text_sm().muted();
+                },
+            );
+            stat_card(
+                ui,
+                IconName::Heart,
+                "CPU 使用率",
+                |ui| {
+                    ui.text(format_args!("{:.0}%", data.cpu_percent)).font_bold();
+                },
+                |ui| {
+                    ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
+                        .text_sm()
+                        .muted();
+                },
+            );
+            stat_card(
+                ui,
+                IconName::Cpu,
+                "内存使用率",
+                |ui| {
+                    ui.text(format_args!("{:.0}%", mem_pct)).font_bold();
+                },
+                |ui| {
+                    ui.text(format_args!("{used_gb:.1} / {total_gb:.1} GB"))
+                        .text_sm()
+                        .muted();
+                },
+            );
+            stat_card(
+                ui,
+                IconName::User,
+                "当前用户",
+                |ui| {
+                    ui.text(&data.user_name).font_bold();
+                },
+                |ui| {
+                    ui.text(if data.elevated { "管理员" } else { "标准用户" })
+                        .text_sm()
+                        .muted();
+                },
+            );
+        });
+
+        let mode = if self.detailed {
+            TableMode::ProcessesDetailed
+        } else {
+            TableMode::ProcessesCompact
+        };
+        self.process_table(ui, data, mode);
+    }
+
+    fn performance_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let surface = ui.theme().surface;
+        let mem_pct = mem_percent(data);
+        let used_gb = gb(data.memory_used);
+        let total_gb = gb(data.memory_total);
+        let avail_gb = gb(data.memory_available);
+        let commit_used_gb = gb(data.commit_used);
+        let commit_limit_gb = gb(data.commit_limit);
+        let base_ghz = data.cpu_base_mhz as f32 / 1000.0;
+        let uptime = data.uptime_secs;
+        let (days, hours, minutes, seconds) = (
+            uptime / 86_400,
+            (uptime % 86_400) / 3_600,
+            (uptime % 3_600) / 60,
+            uptime % 60,
+        );
+
+        ui.row().w_fill().gap(14.0).items_center().children(|ui| {
+            ui.text("系统摘要").text_sm().font_bold();
+            ui.text(format_args!("进程 {}", data.process_count)).text_sm().muted();
+            ui.text(format_args!("线程 {}", data.thread_count)).text_sm().muted();
+            ui.text(format_args!("句柄 {}", data.handle_count)).text_sm().muted();
+            ui.text(format_args!(
+                "当前用户 {}{}",
+                data.user_name,
+                if data.elevated { " · 管理员" } else { "" }
+            ))
+            .text_sm()
+            .muted();
+        });
+
+        let cpu_hist = &self.cpu_hist;
+        let mem_hist = &self.mem_hist;
+        let cpu_color = Color::hex(CPU_CHART);
+        let mem_color = Color::hex(MEM_CHART);
+
+        ui.row().w_fill().h_fill().gap(12.0).children(|ui| {
+            // ---- CPU card -------------------------------------------------
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .p(14.0)
+                .gap(6.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text("CPU").font_bold();
+                            ui.text("利用率").text_sm().muted();
+                        });
+                        ui.spacer();
+                        ui.text(format_args!("{:.0}%", data.cpu_percent)).font_bold();
+                    });
+                    tm_cpui::chart::line_chart(ui, cpu_hist, 100.0, cpu_color, 180.0);
+                    ui.row().w_fill().children(|ui| {
+                        ui.text("60 秒前").text_sm().muted();
+                        ui.spacer();
+                        ui.text("现在").text_sm().muted();
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "逻辑处理器", format_args!("{}", data.logical_cores));
+                        stat_pair(ui, "基准速度", format_args!("{base_ghz:.2} GHz"));
+                        stat_pair(
+                            ui,
+                            "正常运行时间",
+                            format_args!("{days} 天 {hours:02}:{minutes:02}:{seconds:02}"),
+                        );
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "进程", format_args!("{}", data.process_count));
+                        stat_pair(ui, "线程", format_args!("{}", data.thread_count));
+                        stat_pair(ui, "句柄", format_args!("{}", data.handle_count));
+                    });
+                });
+
+            // ---- Memory card ----------------------------------------------
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .p(14.0)
+                .gap(6.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text("内存").font_bold();
+                            ui.text(format_args!("使用中 · {used_gb:.1} GB"))
+                                .text_sm()
+                                .muted();
+                        });
+                        ui.spacer();
+                        ui.text(format_args!("{:.0}%", mem_pct)).font_bold();
+                    });
+                    tm_cpui::chart::line_chart(ui, mem_hist, 100.0, mem_color, 180.0);
+                    ui.row().w_fill().children(|ui| {
+                        ui.text("60 秒前").text_sm().muted();
+                        ui.spacer();
+                        ui.text("现在").text_sm().muted();
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "总量", format_args!("{total_gb:.1} GB"));
+                        stat_pair(ui, "可用", format_args!("{avail_gb:.1} GB"));
+                        stat_pair(
+                            ui,
+                            "已提交",
+                            format_args!("{commit_used_gb:.1} / {commit_limit_gb:.1} GB"),
+                        );
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "使用中", format_args!("{used_gb:.1} GB"));
+                        stat_pair(ui, "使用率", format_args!("{mem_pct:.0}%"));
+                        stat_pair(ui, "逻辑处理器", format_args!("{}", data.logical_cores));
+                    });
+                });
+        });
+    }
+
+    fn history_page(&mut self, ui: &mut Ui<'_>, _data: &Snapshot) {
+        if self.history.is_empty() {
+            ui.empty("正在收集应用历史…");
+            return;
+        }
+        let columns = [
+            TableColumn::new("应用").w_fill(),
+            TableColumn::new("CPU 时间").w(120.0).align(Align::End),
+            TableColumn::new("平均内存").w(110.0).align(Align::End),
+            TableColumn::new("峰值内存").w(110.0).align(Align::End),
+            TableColumn::new("当前进程").w(90.0).align(Align::End),
+        ];
+        let history = &self.history;
+        ui.table(&columns, history.len())
+            .h_fill()
+            .row_height(30.0)
+            .show(|row, i| {
+                let h = &history[i];
+                row.cell(|ui| {
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        ui.icon(proc_icon(&h.name));
+                        ui.text(&h.name).truncate();
+                    });
+                });
+                let secs = h.cpu_secs;
+                if secs >= 60.0 {
+                    row.text(format_args!(
+                        "{:.0} 分 {:.0} 秒",
+                        (secs / 60.0).floor(),
+                        secs % 60.0
+                    ))
+                    .text_sm();
+                } else {
+                    row.text(format_args!("{secs:.1} 秒")).text_sm();
+                }
+                row.text(format_args!(
+                    "{:.1} MB",
+                    h.mem_sum / (h.samples.max(1) as f64) / 1_048_576.0
+                ))
+                .text_sm();
+                row.text(format_args!("{:.1} MB", mb(h.peak))).text_sm();
+                row.text(format_args!("{}", h.procs)).text_sm();
+            });
+    }
+
+    fn startup_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        if data.startup.is_empty() {
+            ui.empty("没有发现启动项，或读取注册表失败。");
+            return;
+        }
+        let columns = [
+            TableColumn::new("名称").w(220.0),
+            TableColumn::new("状态").w(88.0),
+            TableColumn::new("位置").w(190.0),
+            TableColumn::new("命令").w_fill(),
+        ];
+        let startup = &data.startup;
+        ui.table(&columns, startup.len())
+            .h_fill()
+            .row_height(30.0)
+            .show(|row, i| {
+                let s = &startup[i];
+                row.text(&s.name).text_sm();
+                row.text(if s.enabled { "已启用" } else { "已禁用" }).text_sm();
+                row.text(&s.location).text_sm().muted();
+                row.text(&s.command).text_sm().muted();
+            });
+    }
+
+    fn users_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        ui.row().w_fill().gap(8.0).children(|ui| {
+            stat_card(
+                ui,
+                IconName::User,
+                "当前用户",
+                |ui| {
+                    ui.text(&data.user_name).font_bold();
+                },
+                |ui| {
+                    ui.text(if data.elevated { "管理员" } else { "标准用户" })
+                        .text_sm()
+                        .muted();
+                },
+            );
+            stat_card(
+                ui,
+                IconName::Users,
+                "用户分组",
+                |ui| {
+                    ui.text(format_args!("{}", self.user_rows.len())).font_bold();
+                },
+                |ui| {
+                    ui.text("按进程所属账户汇总").text_sm().muted();
+                },
+            );
+            stat_card(
+                ui,
+                IconName::Layers,
+                "进程总数",
+                |ui| {
+                    ui.text(format_args!("{}", data.process_count)).font_bold();
+                },
+                |ui| {
+                    ui.text("含受保护进程").text_sm().muted();
+                },
+            );
+        });
+
+        if self.user_rows.is_empty() {
+            ui.empty("正在收集用户信息…");
+            return;
+        }
+        let columns = [
+            TableColumn::new("用户").w_fill(),
+            TableColumn::new("状态").w(90.0),
+            TableColumn::new("CPU").w(90.0).align(Align::End),
+            TableColumn::new("内存").w(120.0).align(Align::End),
+            TableColumn::new("进程").w(80.0).align(Align::End),
+        ];
+        let rows = &self.user_rows;
+        ui.table(&columns, rows.len())
+            .h_fill()
+            .row_height(30.0)
+            .show(|row, i| {
+                let u = &rows[i];
+                row.cell(|ui| {
+                    ui.row().gap(8.0).items_center().children(|ui| {
+                        ui.icon(IconName::User);
+                        ui.text(&u.name).truncate();
+                    });
+                });
+                row.text("活动").text_sm();
+                row.text(format_args!("{:.1}%", u.cpu)).text_sm();
+                row.text(format_args!("{:.1} MB", mb(u.memory))).text_sm();
+                row.text(format_args!("{}", u.count)).text_sm();
+            });
+    }
+
+    fn settings_page(&mut self, ui: &mut Ui<'_>) {
+        let surface = ui.theme().surface;
+        ui.column()
+            .w_fill()
+            .p(16.0)
+            .gap(14.0)
+            .bg(surface)
+            .bordered()
+            .rounded(10.0)
+            .children(|ui| {
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("刷新频率").font_bold();
+                        ui.text("控制进程与性能数据的采样间隔，修改后立即生效")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    let options = [
+                        (500u64, "0.5 秒"),
+                        (1000, "1 秒"),
+                        (2000, "2 秒"),
+                        (5000, "5 秒"),
+                        (10000, "10 秒"),
+                    ];
+                    let changed = ui.select(&mut self.refresh_ms, &options).changed();
+                    if changed {
+                        if let Some(tx) = &self.commands {
+                            let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                        }
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("外观").font_bold();
+                        ui.text("浅色 / 深色立即生效；跟随系统会随 Windows 主题变化")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    let looks = [
+                        (Appearance::System, "跟随系统"),
+                        (Appearance::Light, "浅色"),
+                        (Appearance::Dark, "深色"),
+                    ];
+                    let changed = ui.select(&mut self.appearance, &looks).changed();
+                    if changed {
+                        ui.set_appearance(self.appearance);
+                    }
+                });
+            });
+    }
+
+    fn details_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let columns = [
+            TableColumn::new("名称").w_fill().sortable(),
+            TableColumn::new("状态").w(88.0).sortable(),
+            TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
+            TableColumn::new("用户名").w(100.0).sortable(),
+            TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
+            TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
+            TableColumn::new("描述").w(220.0).sortable(),
+        ];
+        if self.detail_order.is_empty() {
+            ui.empty("没有匹配的进程");
+            return;
+        }
+
+        let mut sort = self.detail_sort;
+        let mut selected_row = self.detail_selected_row;
+        let mut ctx_action = 0u8;
+        let order = &self.detail_order;
+        let icons = &self.icons;
+        {
+            let table = ui
+                .table(&columns, order.len())
+                .h_fill()
+                .row_height(28.0)
+                .selected(&mut selected_row)
+                .sort(&mut sort);
+            let response = table.show(|row, i| {
+                let p = &data.processes[order[i]];
+                row.cell(|ui| {
+                    ui.row().gap(6.0).items_center().w_fill().children(|ui| {
+                        if let Some(bitmap) = icon_of(p, icons) {
+                            ui.image(bitmap).size(16, 16);
+                        } else {
+                            ui.icon(proc_icon(&p.name));
+                        }
+                        ui.text(&p.name).truncate();
+                    });
+                });
+                row.text(p.status.label()).text_sm();
+                row.text(format_args!("{}", p.pid)).text_sm().mono();
+                let user = if p.user.is_empty() { "—" } else { p.user.as_str() };
+                row.text(user).text_sm().muted();
+                row.text(format_args!("{:.1}%", p.cpu_percent)).text_sm();
+                row.text(format_args!("{:.1} MB", mb(p.memory))).text_sm();
+                let desc = if p.path.is_empty() {
+                    p.name.as_str()
+                } else {
+                    p.path.as_str()
+                };
+                row.text(desc).text_sm().muted();
+            });
+
+            ui.context_menu(&response.response()).children(|ui| {
+                let has_proc = self.selected_pid.is_some();
+                if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+                    ctx_action = 1;
+                }
+                ui.menu_separator();
+                if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
+                    ctx_action = 2;
+                }
+                if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
+                    ctx_action = 3;
+                }
+            });
+        }
+
+        if selected_row != self.detail_selected_row {
+            self.detail_selected_row = selected_row;
+            match selected_row.and_then(|ri| self.detail_order.get(ri)) {
+                Some(&pi) => {
+                    let p = &data.processes[pi];
+                    self.sel_identity = Some(RowIdentity::Proc {
+                        pid: p.pid,
+                        create_time: p.create_time,
+                    });
+                    self.selected_pid = Some(p.pid);
+                }
+                None => {
+                    self.sel_identity = None;
+                    self.selected_pid = None;
+                }
+            }
+            self.proc_selected_row = None;
+            self.needs_proc_order = true;
+        }
+        if self.detail_sort != sort {
+            self.detail_sort = sort;
+            self.needs_detail_order = true;
+        }
+        if ctx_action != 0 {
+            self.handle_ctx_action(ui, ctx_action);
+        }
+    }
+
+    fn handle_ctx_action(&mut self, ui: &mut Ui<'_>, action: u8) {
+        let Some(pid) = self.selected_pid else {
+            return;
+        };
+        match action {
+            1 => match sys::ops::switch_to(pid) {
+                Ok(()) => self.notice = Some((format!("已切换到 PID {pid}"), true)),
+                Err(e) => self.notice = Some((e, false)),
+            },
+            2 | 3 => {
+                self.pending_confirm = Some(ConfirmAction::Kill {
+                    pid,
+                    tree: action == 3,
+                });
+                ui.open_dialog("confirm");
+            }
+            _ => {}
+        }
+    }
+
+    fn services_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        if data.services.is_empty() {
+            ui.empty("没有读取到服务列表。");
+            return;
+        }
+        let columns = [
+            TableColumn::new("名称").w_fill(),
+            TableColumn::new("服务名").w(190.0),
+            TableColumn::new("PID").w(70.0).align(Align::End),
+            TableColumn::new("状态").w(90.0),
+            TableColumn::new("启动类型").w(86.0),
+        ];
+        let services = &data.services;
+        ui.table(&columns, services.len())
+            .h_fill()
+            .row_height(30.0)
+            .show(|row, i| {
+                let s = &services[i];
+                row.text(&s.name).text_sm();
+                row.text(&s.service_name).text_sm().muted();
+                match s.pid {
+                    Some(pid) => row.text(format_args!("{pid}")).text_sm(),
+                    None => row.text("—").text_sm().muted(),
+                };
+                row.text(if s.running { "正在运行" } else { "已停止" }).text_sm();
+                row.text(&s.start_type).text_sm().muted();
+            });
+    }
+
+    // -----------------------------------------------------------------------
+    // Process tables
+    // -----------------------------------------------------------------------
+
+    fn process_table(&mut self, ui: &mut Ui<'_>, data: &Snapshot, mode: TableMode) {
+        if self.proc_rows.is_empty() {
+            ui.empty("没有匹配的进程");
+            return;
+        }
+        if mode == TableMode::ProcessesCompact {
+            let columns = [
+                TableColumn::new("名称").w_fill().sortable(),
+                TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
+                TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
+                TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
+                TableColumn::new("用户").w(100.0).sortable(),
+            ];
+            self.render_process_table(ui, data, mode, &columns, 26.0);
+        } else {
+            let columns = [
+                TableColumn::new("名称").w_fill().sortable(),
+                TableColumn::new("状态").w(88.0).sortable(),
+                TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
+                TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
+                TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
+                TableColumn::new("线程").w(60.0).align(Align::End).sortable(),
+                TableColumn::new("用户").w(100.0).sortable(),
+            ];
+            self.render_process_table(ui, data, mode, &columns, 30.0);
+        }
+    }
+
+    fn render_process_table(
+        &mut self,
+        ui: &mut Ui<'_>,
+        data: &Snapshot,
+        mode: TableMode,
+        columns: &[TableColumn<'_>],
+        row_height: f32,
+    ) {
+        let compact = mode == TableMode::ProcessesCompact;
+        let mut sort = self.proc_sort;
+        let mut selected_row = self.proc_selected_row;
+        let mut toggle_group: Option<usize> = None;
+        let mut ctx_action = 0u8;
+
+        let rows = &self.proc_rows;
+        let groups = &self.proc_groups;
+        let icons = &self.icons;
+        {
+            let table = ui
+                .table(columns, rows.len())
+                .h_fill()
+                .row_height(row_height)
+                .selected(&mut selected_row)
+                .sort(&mut sort);
+            let response = table.show(|row, i| {
+                let rd = display_for_row(&rows[i], groups, data, icons);
+                row.cell(|ui| {
+                    ui.row().gap(6.0).items_center().w_fill().children(|ui| {
+                        if let Some(count) = rd.count {
+                            let chevron = if rd.expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            };
+                            if ui
+                                .button("展开或折叠")
+                                .icon(chevron)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .tooltip("展开或折叠")
+                                .clicked()
+                            {
+                                toggle_group = rd.group_index;
+                            }
+                            if let Some(bitmap) = rd.icon_bitmap {
+                                ui.image(bitmap).size(16, 16);
+                            } else {
+                                ui.icon(rd.icon_fallback);
+                            }
+                            ui.text(format_args!("{} ({count})", rd.name)).truncate();
+                        } else {
+                            if rd.indent {
+                                ui.text("").w(20.0);
+                            }
+                            if let Some(bitmap) = rd.icon_bitmap {
+                                ui.image(bitmap).size(16, 16);
+                            } else {
+                                ui.icon(rd.icon_fallback);
+                            }
+                            ui.text(rd.name).truncate();
+                        }
+                    });
+                });
+                if compact {
+                    match rd.pid {
+                        Some(pid) => row.text(format_args!("{pid}")).text_sm().mono(),
+                        None => row.text("—").text_sm().muted(),
+                    };
+                    row.text(format_args!("{:.1}%", rd.cpu)).text_sm();
+                    row.text(format_args!("{:.1} MB", mb(rd.mem))).text_sm();
+                    let user = if rd.user.is_empty() { "—" } else { rd.user };
+                    row.text(user).text_sm().muted();
+                } else {
+                    row.text(rd.status).text_sm();
+                    match rd.pid {
+                        Some(pid) => row.text(format_args!("{pid}")).text_sm().mono(),
+                        None => row.text("—").text_sm().muted(),
+                    };
+                    row.text(format_args!("{:.1}%", rd.cpu)).text_sm();
+                    row.text(format_args!("{:.1} MB", mb(rd.mem))).text_sm();
+                    row.text(format_args!("{}", rd.threads)).text_sm();
+                    let user = if rd.user.is_empty() { "—" } else { rd.user };
+                    row.text(user).text_sm().muted();
+                }
+            });
+
+            ui.context_menu(&response.response()).children(|ui| {
+                let has_proc = self.selected_pid.is_some();
+                if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+                    ctx_action = 1;
+                }
+                ui.menu_separator();
+                if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
+                    ctx_action = 2;
+                }
+                if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
+                    ctx_action = 3;
+                }
+            });
+        }
+
+        // A click or arrow key inside the table changes selected_row.
+        // Track the identity (PID + creation time, or group name) separately;
+        // the stored row index is what keeps the viewport stable on refresh.
+        if selected_row != self.proc_selected_row {
+            self.proc_selected_row = selected_row;
+            let (identity, pid) = match selected_row.and_then(|ri| self.proc_rows.get(ri)) {
+                Some(row) => (
+                    row_identity(row, &self.proc_groups, data),
+                    row_pid(row, data),
+                ),
+                None => (None, None),
+            };
+            self.sel_identity = identity;
+            self.selected_pid = pid;
+            self.detail_selected_row = None;
+            self.needs_detail_order = true;
+        }
+        if let Some(gi) = toggle_group {
+            if let Some(g) = self.proc_groups.get(gi) {
+                let key = g.key.clone();
+                if !self.expanded_groups.remove(&key) {
+                    self.expanded_groups.insert(key);
+                }
+                self.needs_proc_order = true;
+            }
+        }
+        if self.proc_sort != sort {
+            self.proc_sort = sort;
+            self.needs_proc_order = true;
+        }
+        if ctx_action != 0 {
+            self.handle_ctx_action(ui, ctx_action);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Dialogs
+    // -----------------------------------------------------------------------
+
+    fn dialogs(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let mut submit = false;
+        ui.dialog("new-task")
+            .title("新建任务")
+            .children(|ui| {
+                ui.text("Windows 将根据你输入的名称，打开相应的程序、文件夹、文档或 Internet 资源。")
+                    .text_sm()
+                    .muted();
+                ui.text("打开：");
+                ui.text_input(&mut self.task_input)
+                    .placeholder("例如：notepad.exe 或 C:\\Windows\\System32\\cmd.exe");
+                ui.checkbox(&mut self.task_elevated, "以管理员权限创建此任务");
+                ui.row().w_fill().gap(8.0).children(|ui| {
+                    ui.spacer();
+                    if ui.button("取消").clicked() {
+                        ui.close_dialog("new-task");
+                    }
+                    if ui
+                        .button("确定")
+                        .primary()
+                        .disabled(self.task_input.trim().is_empty())
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                });
+            });
+        if submit {
+            ui.close_dialog("new-task");
+            let raw = self.task_input.trim().to_string();
+            match sys::ops::run_task(&raw, self.task_elevated) {
+                Ok(()) => {
+                    self.notice = Some((format!("已启动：{raw}"), true));
+                    self.request_refresh();
+                }
+                Err(e) => self.notice = Some((e, false)),
+            }
+        }
+
+        if let Some(action) = self.pending_confirm {
+            let (title, desc, confirm_label): (String, String, &'static str) = match action {
+                ConfirmAction::Kill { pid, tree } => {
+                    let name = data
+                        .processes
+                        .iter()
+                        .find(|p| p.pid == pid)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("进程");
+                    let desc = if tree {
+                        format!("确定要结束 “{name}” (PID {pid}) 及其全部子进程吗？未保存的数据可能会丢失。")
+                    } else {
+                        format!("确定要结束 “{name}” (PID {pid}) 吗？未保存的数据可能会丢失。")
+                    };
+                    (
+                        if tree { "结束进程树" } else { "结束任务" }.to_string(),
+                        desc,
+                        if tree { "结束进程树" } else { "结束进程" },
+                    )
+                }
+                ConfirmAction::Shutdown => (
+                    "关机".to_string(),
+                    "确定要关闭计算机吗？未保存的工作可能会丢失。".to_string(),
+                    "关机",
+                ),
+                ConfirmAction::Logoff => (
+                    "注销".to_string(),
+                    "确定要注销当前用户吗？未保存的工作可能会丢失。".to_string(),
+                    "注销",
+                ),
+            };
+
+            let confirmed = ui
+                .alert_dialog("confirm", title)
+                .description(desc)
+                .confirm(confirm_label)
+                .danger()
+                .confirmed();
+            if confirmed {
+                self.pending_confirm = None;
+                self.execute_confirm(action, data);
+            }
+        }
+
+        ui.dialog("about")
+            .title("关于任务管理器")
+            .children(|ui| {
+                ui.text("任务管理器 · 原型实现").font_bold();
+                ui.text("Rust + CPUI · CPU 渲染 · 无 GPU 依赖").text_sm().muted();
+                ui.text("v0.1.0").text_sm().muted();
+                ui.text("进程、性能、用户、详细信息、服务与应用历史来自本机实时采集；")
+                    .text_sm()
+                    .muted();
+                ui.text("启动应用为只读展示。应用历史只统计本次运行期间。")
+                    .text_sm()
+                    .muted();
+                ui.row().w_fill().children(|ui| {
+                    ui.spacer();
+                    if ui.button("确定").primary().clicked() {
+                        ui.close_dialog("about");
+                    }
+                });
+            });
+    }
+
+    fn execute_confirm(&mut self, action: ConfirmAction, _data: &Snapshot) {
+        match action {
+            ConfirmAction::Kill { pid, tree } => {
+                let result = if tree {
+                    sys::ops::terminate_tree(pid).map(|_| ())
+                } else {
+                    sys::ops::terminate(pid)
+                };
+                match result {
+                    Ok(()) => {
+                        self.notice = Some((format!("已结束 PID {pid}"), true));
+                        if self.selected_pid == Some(pid) {
+                            self.selected_pid = None;
+                        }
+                        self.request_refresh();
+                    }
+                    Err(e) => self.notice = Some((e, false)),
+                }
+            }
+            ConfirmAction::Shutdown => {
+                if let Err(e) = sys::ops::shutdown() {
+                    self.notice = Some((e, false));
+                }
+            }
+            ConfirmAction::Logoff => {
+                if let Err(e) = sys::ops::logoff() {
+                    self.notice = Some((e, false));
+                }
+            }
+        }
+    }
+}
+
+impl Default for TaskManagerApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl App for TaskManagerApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        self.ensure_started(app);
+        let generation = self.shared.generation.load(AtomicOrdering::Acquire);
+        if generation != self.last_gen {
+            let first = self.last_gen == 0;
+            self.last_gen = generation;
+            self.on_snapshot(first);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.ui_frame(ui);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free helpers
+// ---------------------------------------------------------------------------
+
+fn refresh_text(ms: u64) -> &'static str {
+    match ms {
+        500 => "0.5 秒",
+        1000 => "1 秒",
+        2000 => "2 秒",
+        5000 => "5 秒",
+        10000 => "10 秒",
+        _ => "1 秒",
+    }
+}
+
+fn mem_percent(data: &Snapshot) -> f32 {
+    if data.memory_total == 0 {
+        0.0
+    } else {
+        (data.memory_used as f64 / data.memory_total as f64 * 100.0) as f32
+    }
+}
+
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle.is_ascii() {
+        let (h, n) = (hay.as_bytes(), needle.as_bytes());
+        h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+    } else {
+        hay.to_lowercase().contains(&needle.to_lowercase())
+    }
+}
+
+fn sort_key(mode: TableMode, column: usize) -> SortKey {
+    match (mode, column) {
+        // 进程 · 详细列表: 名称 状态 PID CPU 内存 线程 用户
+        (TableMode::ProcessesDetailed, 0) => SortKey::Name,
+        (TableMode::ProcessesDetailed, 1) => SortKey::Status,
+        (TableMode::ProcessesDetailed, 2) => SortKey::Pid,
+        (TableMode::ProcessesDetailed, 3) => SortKey::Cpu,
+        (TableMode::ProcessesDetailed, 4) => SortKey::Mem,
+        (TableMode::ProcessesDetailed, 5) => SortKey::Threads,
+        (TableMode::ProcessesDetailed, 6) => SortKey::User,
+        // 进程 · 小图标: 名称 PID CPU 内存 用户
+        (TableMode::ProcessesCompact, 0) => SortKey::Name,
+        (TableMode::ProcessesCompact, 1) => SortKey::Pid,
+        (TableMode::ProcessesCompact, 2) => SortKey::Cpu,
+        (TableMode::ProcessesCompact, 3) => SortKey::Mem,
+        (TableMode::ProcessesCompact, 4) => SortKey::User,
+        // 详细信息: 名称 状态 PID 用户名 CPU 内存 描述
+        (TableMode::Details, 0) => SortKey::Name,
+        (TableMode::Details, 1) => SortKey::Status,
+        (TableMode::Details, 2) => SortKey::Pid,
+        (TableMode::Details, 3) => SortKey::User,
+        (TableMode::Details, 4) => SortKey::Cpu,
+        (TableMode::Details, 5) => SortKey::Mem,
+        (TableMode::Details, 6) => SortKey::Description,
+        _ => SortKey::Cpu,
+    }
+}
+
+fn icon_key(p: &ProcessInfo) -> &str {
+    if p.path.is_empty() { &p.name } else { &p.path }
+}
+
+fn icon_of<'a>(p: &ProcessInfo, icons: &'a HashMap<String, Option<Bitmap>>) -> Option<&'a Bitmap> {
+    icons.get(icon_key(p)).and_then(|entry| entry.as_ref())
+}
+
+fn row_group(row: &ProcRow) -> Option<usize> {
+    match row {
+        ProcRow::Group { group, .. } | ProcRow::Child { group, .. } => Some(*group),
+        ProcRow::Single { .. } => None,
+    }
+}
+
+fn row_matches_identity(
+    row: &ProcRow,
+    identity: &RowIdentity,
+    groups: &[GroupView],
+    data: &Snapshot,
+) -> bool {
+    match row {
+        ProcRow::Group { group, .. } => match identity {
+            RowIdentity::Group(key) => key == &groups[*group].key,
+            RowIdentity::Proc { .. } => false,
+        },
+        ProcRow::Child { proc_index, .. } | ProcRow::Single { proc_index } => {
+            let p = &data.processes[*proc_index];
+            matches!(
+                identity,
+                RowIdentity::Proc { pid, create_time }
+                    if *pid == p.pid && *create_time == p.create_time
+            )
+        }
+    }
+}
+
+fn row_identity(row: &ProcRow, groups: &[GroupView], data: &Snapshot) -> Option<RowIdentity> {
+    match row {
+        ProcRow::Group { group, .. } => Some(RowIdentity::Group(groups[*group].key.clone())),
+        ProcRow::Child { proc_index, .. } | ProcRow::Single { proc_index } => {
+            let p = &data.processes[*proc_index];
+            Some(RowIdentity::Proc {
+                pid: p.pid,
+                create_time: p.create_time,
+            })
+        }
+    }
+}
+
+fn row_pid(row: &ProcRow, data: &Snapshot) -> Option<u32> {
+    match row {
+        ProcRow::Child { proc_index, .. } | ProcRow::Single { proc_index } => {
+            Some(data.processes[*proc_index].pid)
+        }
+        ProcRow::Group { .. } => None,
+    }
+}
+
+fn cmp_group(key: SortKey, a: &GroupView, b: &GroupView) -> Ordering {
+    match key {
+        SortKey::Name | SortKey::Description => a.key.cmp(&b.key),
+        SortKey::Status => a.status.label().cmp(b.status.label()),
+        SortKey::Pid => a.first_pid.cmp(&b.first_pid),
+        SortKey::Cpu => a.cpu.total_cmp(&b.cpu),
+        SortKey::Mem => a.memory.cmp(&b.memory),
+        SortKey::Threads => a.threads.cmp(&b.threads),
+        SortKey::User => a.user.cmp(&b.user),
+    }
+}
+
+fn display_for_row<'a>(
+    row: &ProcRow,
+    groups: &'a [GroupView],
+    data: &'a Snapshot,
+    icons: &'a HashMap<String, Option<Bitmap>>,
+) -> RowDisplay<'a> {
+    match *row {
+        ProcRow::Group { group, collapsed } => {
+            let g = &groups[group];
+            let p = &data.processes[g.first];
+            RowDisplay {
+                icon_bitmap: icon_of(p, icons),
+                icon_fallback: proc_icon(&g.name),
+                name: &g.name,
+                count: Some(g.count),
+                group_index: Some(group),
+                expanded: !collapsed,
+                indent: false,
+                status: g.status.label(),
+                pid: None,
+                cpu: g.cpu,
+                mem: g.memory,
+                threads: g.threads,
+                user: &g.user,
+            }
+        }
+        ProcRow::Child { group, proc_index } => {
+            let p = &data.processes[proc_index];
+            RowDisplay {
+                icon_bitmap: icon_of(p, icons),
+                icon_fallback: proc_icon(&p.name),
+                name: &p.name,
+                count: None,
+                group_index: Some(group),
+                expanded: true,
+                indent: true,
+                status: p.status.label(),
+                pid: Some(p.pid),
+                cpu: p.cpu_percent,
+                mem: p.memory,
+                threads: p.threads,
+                user: &p.user,
+            }
+        }
+        ProcRow::Single { proc_index } => {
+            let p = &data.processes[proc_index];
+            RowDisplay {
+                icon_bitmap: icon_of(p, icons),
+                icon_fallback: proc_icon(&p.name),
+                name: &p.name,
+                count: None,
+                group_index: None,
+                expanded: false,
+                indent: false,
+                status: p.status.label(),
+                pid: Some(p.pid),
+                cpu: p.cpu_percent,
+                mem: p.memory,
+                threads: p.threads,
+                user: &p.user,
+            }
+        }
+    }
+}
+
+fn cmp_key(key: SortKey, a: &ProcessInfo, b: &ProcessInfo) -> Ordering {
+    match key {
+        SortKey::Name => a.name.cmp(&b.name),
+        SortKey::Status => a.status.label().cmp(b.status.label()),
+        SortKey::Pid => a.pid.cmp(&b.pid),
+        SortKey::Cpu => a.cpu_percent.total_cmp(&b.cpu_percent),
+        SortKey::Mem => a.memory.cmp(&b.memory),
+        SortKey::Threads => a.threads.cmp(&b.threads),
+        SortKey::User => a.user.cmp(&b.user),
+        SortKey::Description => a.path.cmp(&b.path),
+    }
+}
+
+fn rebuild_order(
+    data: &Snapshot,
+    filter: &str,
+    mode: TableMode,
+    sort: Option<Sort>,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let query = filter.trim();
+    if query.is_empty() {
+        out.extend(0..data.processes.len());
+    } else {
+        let pid_query: Option<u32> = query.parse().ok();
+        for (i, p) in data.processes.iter().enumerate() {
+            let name_match = contains_ci(&p.name, query);
+            let user_match = !p.user.is_empty() && contains_ci(&p.user, query);
+            let pid_match = pid_query == Some(p.pid);
+            if name_match || user_match || pid_match {
+                out.push(i);
+            }
+        }
+    }
+    if let Some(sort) = sort {
+        let key = sort_key(mode, sort.column);
+        out.sort_by(|&a, &b| sort.order(cmp_key(key, &data.processes[a], &data.processes[b])));
+    }
+}
+
+fn proc_icon(name: &str) -> IconName {
+    if name.eq_ignore_ascii_case("explorer.exe") {
+        IconName::Folder
+    } else if name.eq_ignore_ascii_case("msedge.exe")
+        || name.eq_ignore_ascii_case("chrome.exe")
+        || name.eq_ignore_ascii_case("firefox.exe")
+        || name.eq_ignore_ascii_case("msedgewebview2.exe")
+    {
+        IconName::Globe
+    } else if name.eq_ignore_ascii_case("wechat.exe") || name.eq_ignore_ascii_case("qq.exe") {
+        IconName::MessageCircle
+    } else if name.eq_ignore_ascii_case("code.exe")
+        || name.eq_ignore_ascii_case("windowsterminal.exe")
+        || name.eq_ignore_ascii_case("cmd.exe")
+        || name.eq_ignore_ascii_case("powershell.exe")
+        || name.eq_ignore_ascii_case("windowspowershell\\v1.0\\powershell.exe")
+    {
+        IconName::Terminal
+    } else if name.eq_ignore_ascii_case("svchost.exe")
+        || name.eq_ignore_ascii_case("services.exe")
+        || name.eq_ignore_ascii_case("lsass.exe")
+        || name.eq_ignore_ascii_case("taskmgr.exe")
+    {
+        IconName::Gear
+    } else if name.eq_ignore_ascii_case("msmpeng.exe")
+        || name.eq_ignore_ascii_case("securityhealthservice.exe")
+    {
+        IconName::Shield
+    } else if name.eq_ignore_ascii_case("system")
+        || name.eq_ignore_ascii_case("[system process]")
+        || name.eq_ignore_ascii_case("registry")
+        || name.eq_ignore_ascii_case("memory compression")
+    {
+        IconName::Cpu
+    } else {
+        IconName::FloatingWindow
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "tm-cpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cpui.workspace = true
