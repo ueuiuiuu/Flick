@@ -1,3 +1,6 @@
+// GUI 子系统：双击 exe 或从资源管理器启动时，不再额外弹出一个控制台窗口。
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 mod app;
 
 use cpui::Options;

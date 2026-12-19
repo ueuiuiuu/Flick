@@ -38,7 +38,7 @@
   --dropdown-shadow: 0 10px 30px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08);
 }
 @media (prefers-color-scheme: dark){
-  :root{
+  :root:not([data-theme="light"]){
     color-scheme: dark;
     --bg: #0e1116;
     --win-bg: #161a21;
@@ -69,6 +69,38 @@
     --shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
     --dropdown-shadow: 0 12px 34px rgba(0, 0, 0, .55);
   }
+}
+/* 设置页里手动选择“深色”时生效（与系统主题无关） */
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --bg: #0e1116;
+  --win-bg: #161a21;
+  --surface: #1a1f27;
+  --surface-2: #20262f;
+  --side-bg: #171b22;
+  --side-active: #1f2c47;
+  --titlebar: #1b2028;
+  --border: #2a303b;
+  --border-strong: #343c49;
+  --text: #e8ebf0;
+  --text-2: #b3bcc9;
+  --muted: #8590a0;
+  --accent: #6c9bff;
+  --accent-hover: #86acff;
+  --accent-fg: #0c1220;
+  --accent-soft: #1e2a45;
+  --sel: #1f2c47;
+  --hover: #1e242d;
+  --danger: #ff6b5e;
+  --danger-soft: #3a2020;
+  --ok: #4cc38a;
+  --warn: #e0a34a;
+  --grid: #2a313c;
+  --chart-cpu: #6c9bff;
+  --chart-mem: #a78bfa;
+  --scroll: #3a4352;
+  --shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+  --dropdown-shadow: 0 12px 34px rgba(0, 0, 0, .55);
 }
 
 /* ============ 基础 ============ */
@@ -312,6 +344,62 @@ button{ color: inherit; }
 }
 .side-foot-title{ font-size: 11.5px; font-weight: 600; color: var(--text-2); }
 .side-foot-text{ margin-top: 3px; font-size: 11px; line-height: 1.55; color: var(--muted); }
+/* 左下角设置齿轮：低调，不加蓝色填充 */
+.side-gear{
+  margin-top: auto;
+  width: 30px; height: 30px;
+  display: grid; place-items: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.side-gear:hover{ background: var(--hover); color: var(--text); }
+.side-gear.active{ border-color: var(--border-strong); color: var(--text); }
+.side-gear .ic svg{ width: 16px; height: 16px; }
+
+/* 设置页 */
+.settings-card{
+  display: flex; flex-direction: column;
+  padding: 6px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.setting-row{ display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }
+.setting-row + .setting-row{ border-top: 1px solid var(--border); }
+.setting-title{ font-size: 13px; font-weight: 600; }
+.setting-desc{ font-size: 12px; color: var(--muted); margin-top: 3px; }
+.select{
+  height: 32px; min-width: 132px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit; font-size: 12.5px;
+  outline: none;
+}
+.select:focus{ border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+/* 进程分组：箭头、缩进 */
+.row-chev{
+  flex: none;
+  width: 22px; height: 22px;
+  display: grid; place-items: center;
+  padding: 0;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.row-chev:hover{ background: var(--hover); color: var(--text); }
+.row-chev svg{ width: 12px; height: 12px; transition: transform .15s ease; }
+.row-chev[aria-expanded="true"] svg{ transform: rotate(90deg); }
+.row-chev-spacer{ flex: none; width: 22px; display: inline-block; }
+.table-wrap.compact .row-chev{ width: 18px; height: 18px; }
+.table-wrap.compact .row-chev-spacer{ width: 18px; }
+
 .main-col{ flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pagebar{
   flex: none;
@@ -518,17 +606,31 @@ button{ color: inherit; }
 .k-search{ background: rgba(6, 182, 212, .12); color: #0891b2; }
 .k-pulse{ background: rgba(47, 111, 237, .14); color: #2f6fed; }
 @media (prefers-color-scheme: dark){
-  .k-system, .k-pulse{ color: #7ea6ff; }
-  .k-service{ color: #a6b3c4; }
-  .k-browser, .k-search{ color: #5bc8f0; }
-  .k-app{ color: #a993ff; }
-  .k-chat{ color: #5fd08e; }
-  .k-terminal{ color: #c2ccda; }
-  .k-folder{ color: #f0b357; }
-  .k-shield{ color: #ff8b80; }
-  .k-game{ color: #f78cc2; }
-  .k-music{ color: #ff8fa3; }
+  :root:not([data-theme="light"]) .k-system,
+  :root:not([data-theme="light"]) .k-pulse{ color: #7ea6ff; }
+  :root:not([data-theme="light"]) .k-service{ color: #a6b3c4; }
+  :root:not([data-theme="light"]) .k-browser,
+  :root:not([data-theme="light"]) .k-search{ color: #5bc8f0; }
+  :root:not([data-theme="light"]) .k-app{ color: #a993ff; }
+  :root:not([data-theme="light"]) .k-chat{ color: #5fd08e; }
+  :root:not([data-theme="light"]) .k-terminal{ color: #c2ccda; }
+  :root:not([data-theme="light"]) .k-folder{ color: #f0b357; }
+  :root:not([data-theme="light"]) .k-shield{ color: #ff8b80; }
+  :root:not([data-theme="light"]) .k-game{ color: #f78cc2; }
+  :root:not([data-theme="light"]) .k-music{ color: #ff8fa3; }
 }
+:root[data-theme="dark"] .k-system,
+:root[data-theme="dark"] .k-pulse{ color: #7ea6ff; }
+:root[data-theme="dark"] .k-service{ color: #a6b3c4; }
+:root[data-theme="dark"] .k-browser,
+:root[data-theme="dark"] .k-search{ color: #5bc8f0; }
+:root[data-theme="dark"] .k-app{ color: #a993ff; }
+:root[data-theme="dark"] .k-chat{ color: #5fd08e; }
+:root[data-theme="dark"] .k-terminal{ color: #c2ccda; }
+:root[data-theme="dark"] .k-folder{ color: #f0b357; }
+:root[data-theme="dark"] .k-shield{ color: #ff8b80; }
+:root[data-theme="dark"] .k-game{ color: #f78cc2; }
+:root[data-theme="dark"] .k-music{ color: #ff8fa3; }
 .pname{ display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .pname .nm{ font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
 .pname .desc{ font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
@@ -952,12 +1054,7 @@ button{ color: inherit; }
         <button class="side-item" type="button" data-page="details"><span class="side-ico" data-icon="list"></span><span>详细信息</span></button>
         <button class="side-item" type="button" data-page="services"><span class="side-ico" data-icon="services"></span><span>服务</span></button>
       </nav>
-      <div class="side-foot">
-        <div class="side-foot-card">
-          <div class="side-foot-title">设计目标</div>
-          <div class="side-foot-text">Rust + CPUI · CPU 渲染<br>稳态内存 ≤ 50 MB</div>
-        </div>
-      </div>
+      <button class="side-gear" id="btn-settings" type="button" title="设置" aria-label="设置"><span class="ic" id="ic-settings"></span></button>
     </aside>
 
     <div class="main-col">
@@ -1109,6 +1206,36 @@ button{ color: inherit; }
             <table class="ptable" id="services-table" aria-label="服务"></table>
           </div>
         </section>
+
+        <!-- 设置 -->
+        <section class="view hidden" id="view-settings" role="region" aria-label="设置">
+          <div class="settings-card">
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">刷新频率</div>
+                <div class="setting-desc">控制进程与性能数据的采样间隔，修改后立即生效</div>
+              </div>
+              <select class="select" id="set-refresh" aria-label="刷新频率">
+                <option value="500">0.5 秒</option>
+                <option value="1000" selected>1 秒</option>
+                <option value="2000">2 秒</option>
+                <option value="5000">5 秒</option>
+                <option value="10000">10 秒</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-title">外观</div>
+                <div class="setting-desc">浅色 / 深色立即生效；跟随系统会随系统主题变化</div>
+              </div>
+              <select class="select" id="set-appearance" aria-label="外观">
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
   </div>
@@ -1172,8 +1299,7 @@ button{ color: inherit; }
     </nav>
 
     <div class="sb-right">
-      <span>用户 <b>YG · 管理员</b></span><i></i>
-      <span>刷新于 <b id="sb-time">--:--:--</b></span>
+      <span>用户 <b>YG · 管理员</b> · 每 <b id="sb-refresh">1 秒</b>刷新</span>
       <span class="demo-pill" title="页面中的进程与数值均为演示数据">演示数据</span>
     </div>
   </footer>
@@ -1228,6 +1354,7 @@ button{ color: inherit; }
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtNum = (n) => Number(n).toLocaleString('zh-CN');
   const fmtClock = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  const refreshLabel = (ms) => ({ 500: '0.5 秒', 1000: '1 秒', 2000: '2 秒', 5000: '5 秒', 10000: '10 秒' }[ms] || '1 秒');
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtUptime = (sec) => {
     const d = Math.floor(sec / 86400);
@@ -1260,6 +1387,7 @@ button{ color: inherit; }
     music: svg('<path d="M6.4 12.4V4.2l6-1.2v8.2"/><circle cx="4.8" cy="12.4" r="1.6"/><circle cx="10.8" cy="11.2" r="1.6"/>'),
     search: svg('<circle cx="7" cy="7" r="4.4"/><path d="m10.4 10.4 3.2 3.2"/>'),
     refresh: svg('<path d="M13.2 6.3A5.6 5.6 0 0 0 3 4.7M2.8 9.7A5.6 5.6 0 0 0 13 11.3"/><path d="M13.3 2.6v3.8H9.6M2.7 13.4v-3.8h3.7"/>'),
+    chevron: svg('<path d="m6 3.5 4.5 4.5L6 12.5"/>'),
     pin: svg('<path d="M9.6 1.8 14.2 6.4l-2 .7-2.6 2.6-.2 2.7-1.4 1.4-2.2-4.1-3-3 1.4-1.4 2.7-.2L9 3.8l.6-2Z"/><path d="m5.8 11.6-3.2 3"/>'),
     x: svg('<path d="m4 4 8 8M12 4l-8 8"/>'),
     check: svg('<path d="m3 8.4 3.1 3.1L13 4.6"/>'),
@@ -1381,7 +1509,8 @@ button{ color: inherit; }
 
   const PAGE_TITLES = {
     processes: '进程', perf: '性能', history: '应用历史记录',
-    startup: '启动应用', users: '用户', details: '详细信息', services: '服务'
+    startup: '启动应用', users: '用户', details: '详细信息', services: '服务',
+    settings: '设置'
   };
 
   // ============================================================
@@ -1394,6 +1523,10 @@ button{ color: inherit; }
   const state = {
     processes: [],
     selectedPid: null,
+    selectedGroup: null,
+    expandedGroups: new Set(),
+    refreshMs: 1000,
+    appearance: 'system',
     procSort: { key: 'cpu', dir: 'desc' },
     detailSort: { key: 'cpu', dir: 'desc' },
     filter: '',
@@ -1434,6 +1567,10 @@ button{ color: inherit; }
     shell: $('.shell'),
     sidebar: $('#sidebar'),
     btnSide: $('#btn-side'),
+    btnSettings: $('#btn-settings'),
+    setRefresh: $('#set-refresh'),
+    setAppearance: $('#set-appearance'),
+    viewSettings: $('#view-settings'),
     historyTable: $('#history-table'),
     startupTable: $('#startup-table'),
     usersTable: $('#users-table'),
@@ -1456,7 +1593,7 @@ button{ color: inherit; }
     sumProc: $('#sum-proc'), sumProcSub: $('#sum-proc-sub'),
     sumCpu: $('#sum-cpu'), sumMem: $('#sum-mem'), sumMemSub: $('#sum-mem-sub'),
     // 状态栏
-    sbProcs: $('#sb-procs'), sbCpu: $('#sb-cpu'), sbMem: $('#sb-mem'), sbTime: $('#sb-time'),
+    sbProcs: $('#sb-procs'), sbCpu: $('#sb-cpu'), sbMem: $('#sb-mem'), sbRefresh: $('#sb-refresh'),
     // 性能页
     perfCpu: $('#perf-cpu'), perfMem: $('#perf-mem'), perfMemUsed: $('#perf-mem-used'),
     pmProcs: $('#pm-procs'), pmThreads: $('#pm-threads'), pmHandles: $('#pm-handles'),
@@ -1585,6 +1722,26 @@ button{ color: inherit; }
     });
   }
 
+  // 进程页按映像名分组（演示：把 “Edge (渲染器)” 这类子进程归到主程序下，
+  // 服务主机多项合并）；默认收起，点箭头展开。详细信息页保持平铺。
+  function groupKeyOf(name) {
+    if (name.startsWith('服务主机')) return '服务主机';
+    return name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
+  }
+
+  function toggleGroup(key) {
+    if (state.expandedGroups.has(key)) state.expandedGroups.delete(key);
+    else state.expandedGroups.add(key);
+    renderProcTables();
+  }
+
+  function selectGroup(key) {
+    state.selectedGroup = key;
+    state.selectedPid = null;
+    renderProcTables();
+    syncMenuState();
+  }
+
   function renderProcTable(table, kind) {
     const cols = kind === 'details' ? DETAIL_COLUMNS : visibleColumns();
     const sortState = kind === 'details' ? state.detailSort : state.procSort;
@@ -1604,11 +1761,93 @@ button{ color: inherit; }
     let body;
     if (!list.length) {
       body = `<tr class="empty"><td colspan="${cols.length}">没有匹配“${esc(state.filter.trim())}”的进程</td></tr>`;
+    } else if (kind === 'processes') {
+      const dir = effDir === 'asc' ? 1 : -1;
+      const map = new Map();
+      for (const p of list) {
+        const key = groupKeyOf(p.name);
+        let g = map.get(key);
+        if (!g) {
+          g = { key, name: key, members: [], cpu: 0, mem: 0, threads: 0, first: p };
+          map.set(key, g);
+        }
+        g.members.push(p);
+        g.cpu += p.cpu;
+        g.threads += p.threads;
+        if (p.mem != null) g.mem += p.mem;
+      }
+      const groups = [...map.values()];
+      for (const g of groups) {
+        g.count = g.members.length;
+        g.status = g.first.status;
+        g.user = g.members.every((m) => m.user === g.first.user) ? g.first.user : '多用户';
+        g.members = sortProcessList(g.members, effKey, effDir);
+      }
+      const gval = (g) => {
+        switch (effKey) {
+          case 'name': return g.name;
+          case 'status': return STATUS_ORDER[g.status] ?? 9;
+          case 'user': return g.user;
+          case 'mem': return g.mem;
+          default: return g[effKey] ?? 0;
+        }
+      };
+      groups.sort((a, b) => {
+        const av = gval(a), bv = gval(b);
+        let c;
+        if (typeof av === 'string' || typeof bv === 'string') c = String(av).localeCompare(String(bv), 'zh-CN', { numeric: true });
+        else c = av - bv;
+        return c * dir || a.name.localeCompare(b.name, 'zh-CN');
+      });
+
+      const procRow = (p, child) => {
+        const sel = !state.selectedGroup && p.pid === state.selectedPid;
+        const cells = cols.map((c) => {
+          if (c.key === 'name' && child) {
+            return `<td><div class="name-cell"><span class="row-chev-spacer"></span><span class="picon k-${esc(p.kind)}">${ICON[p.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(p.name)}</span></span></div></td>`;
+          }
+          return cellHtml(p, c.key, state.detailed);
+        }).join('');
+        return `<tr data-pid="${p.pid}" class="${child ? 'child-row ' : ''}${sel ? 'selected' : ''}" aria-selected="${sel}">${cells}</tr>`;
+      };
+
+      const rows = [];
+      for (const g of groups) {
+        if (g.count === 1) {
+          rows.push(procRow(g.members[0], false));
+          continue;
+        }
+        const expanded = state.expandedGroups.has(g.key);
+        const sel = state.selectedGroup === g.key;
+        const cells = cols.map((c) => {
+          switch (c.key) {
+            case 'name':
+              return `<td><div class="name-cell"><button class="row-chev" type="button" data-group-toggle="${esc(g.key)}" aria-expanded="${expanded}" aria-label="展开或折叠">${ICON.chevron}</button><span class="picon k-${esc(g.first.kind)}">${ICON[g.first.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(g.name)} (${g.count})</span></span></div></td>`;
+            case 'status':
+              return `<td><span class="st"><i class="${statusClass(g.status)}"></i>${esc(g.status)}</span></td>`;
+            case 'pid':
+              return '<td class="num"><span class="dash">—</span></td>';
+            case 'cpu':
+              return `<td class="num${g.cpu >= 10 ? ' hot' : ''}">${g.cpu.toFixed(1)}%</td>`;
+            case 'mem':
+              return `<td class="num">${g.mem.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB</td>`;
+            case 'threads':
+              return `<td class="num">${g.threads}</td>`;
+            case 'user':
+              return `<td class="cell-user" title="${esc(g.user)}">${esc(g.user)}</td>`;
+            default: return '<td></td>';
+          }
+        }).join('');
+        rows.push(`<tr class="group-row${sel ? ' selected' : ''}" data-group="${esc(g.key)}" aria-selected="${sel}">${cells}</tr>`);
+        if (expanded) {
+          for (const m of g.members) rows.push(procRow(m, true));
+        }
+      }
+      body = rows.join('');
     } else {
       body = list.map((p) => {
         const sel = p.pid === state.selectedPid;
-        const withDesc = kind !== 'details' && state.detailed;
-        return `<tr data-pid="${p.pid}" class="${sel ? 'selected' : ''}" aria-selected="${sel}">${cols.map((c) => cellHtml(p, c.key, withDesc)).join('')}</tr>`;
+        return `<tr data-pid="${p.pid}" class="${sel ? 'selected' : ''}" aria-selected="${sel}">${cols.map((c) => cellHtml(p, c.key, false)).join('')}</tr>`;
       }).join('');
     }
     table.innerHTML = `<colgroup>${colgroup}</colgroup><thead><tr>${thead}</tr></thead><tbody>${body}</tbody>`;
@@ -1638,7 +1877,7 @@ button{ color: inherit; }
       : String(state.processes.length);
     els.sbCpu.textContent = `${Math.round(state.systemCpu)}%`;
     els.sbMem.textContent = `${t.memPct.toFixed(0)}% · ${t.usedGB.toFixed(1)} GB`;
-    els.sbTime.textContent = state.lastRefresh ? fmtClock(state.lastRefresh) : '--:--:--';
+    els.sbRefresh.textContent = refreshLabel(state.refreshMs);
   }
 
   function renderPerf() {
@@ -1753,9 +1992,9 @@ button{ color: inherit; }
     switch (page) {
       case 'processes':
         return state.filter.trim()
-          ? `筛选出 ${state.filteredCount} 项 · 每 1 秒刷新`
-          : `${state.processes.length} 个进程 · 每 1 秒刷新`;
-      case 'perf': return '实时系统性能 · 每 1 秒刷新';
+          ? `筛选出 ${state.filteredCount} 项 · 每 ${refreshLabel(state.refreshMs)}刷新`
+          : `${state.processes.length} 个进程 · 每 ${refreshLabel(state.refreshMs)}刷新`;
+      case 'perf': return `实时系统性能 · 每 ${refreshLabel(state.refreshMs)}刷新`;
       case 'history': return '过去 24 小时的应用资源使用情况';
       case 'startup': {
         const on = state.startup.filter((s) => s.enabled).length;
@@ -1770,6 +2009,7 @@ button{ color: inherit; }
         const run = SERVICES_SEED.filter((s) => s.running).length;
         return `${run} 个服务正在运行，共 ${SERVICES_SEED.length} 个`;
       }
+      case 'settings': return '刷新频率与外观';
       default: return '';
     }
   }
@@ -2076,12 +2316,17 @@ button{ color: inherit; }
   // 选择 / 排序 / 右键菜单
   // ============================================================
   function selectProcess(pid) {
-    if (state.selectedPid === pid) return;
+    if (state.selectedPid === pid && !state.selectedGroup) return;
     state.selectedPid = pid;
+    state.selectedGroup = null;
     $$('#ptable tbody tr[data-pid], #detail-table tbody tr[data-pid]').forEach((tr) => {
       const on = Number(tr.dataset.pid) === pid;
       tr.classList.toggle('selected', on);
       tr.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('#ptable tbody tr[data-group]').forEach((tr) => {
+      tr.classList.remove('selected');
+      tr.setAttribute('aria-selected', 'false');
     });
     syncMenuState();
   }
@@ -2206,6 +2451,7 @@ button{ color: inherit; }
     };
     state.processes.push(p);
     state.selectedPid = pid;
+    state.selectedGroup = null;
 
     if (state.filter) {
       state.filter = '';
@@ -2355,9 +2601,11 @@ button{ color: inherit; }
     const views = {
       processes: els.viewProcesses, perf: els.viewPerf,
       history: $('#view-history'), startup: $('#view-startup'),
-      users: $('#view-users'), details: $('#view-details'), services: $('#view-services')
+      users: $('#view-users'), details: $('#view-details'), services: $('#view-services'),
+      settings: els.viewSettings
     };
     for (const [k, el] of Object.entries(views)) el.classList.toggle('hidden', k !== page);
+    els.btnSettings.classList.toggle('active', page === 'settings');
     els.pageTitle.textContent = PAGE_TITLES[page];
     const procPages = page === 'processes' || page === 'details';
     els.searchWrap.hidden = !procPages;
@@ -2391,6 +2639,19 @@ button{ color: inherit; }
     els.window.classList.toggle('pinned', state.alwaysOnTop);
     updateMenuChecks();
     toast(state.alwaysOnTop ? '窗口已置顶' : '已取消置顶');
+  }
+
+  let refreshTimer = 0;
+
+  function restartRefreshTimer() {
+    if (refreshTimer) window.clearInterval(refreshTimer);
+    refreshTimer = window.setInterval(() => sample(false), state.refreshMs);
+  }
+
+  function applyAppearance(value) {
+    state.appearance = value;
+    document.documentElement.dataset.theme = value;
+    renderAll();
   }
 
   function doRefresh() {
@@ -2505,16 +2766,38 @@ button{ color: inherit; }
     // 左侧导航收起 / 展开
     els.btnSide.addEventListener('click', toggleSidebar);
 
+    // 左下角设置：刷新频率与外观
+    els.btnSettings.addEventListener('click', () => setPage('settings'));
+    els.setRefresh.addEventListener('change', () => {
+      state.refreshMs = Number(els.setRefresh.value) || 1000;
+      restartRefreshTimer();
+      renderAll();
+      toast(`刷新频率：每 ${refreshLabel(state.refreshMs)}刷新`);
+    });
+    els.setAppearance.addEventListener('change', () => {
+      applyAppearance(els.setAppearance.value);
+    });
+
     // 进程表格点击/双击/右键（"进程" 与 "详细信息" 两页共用）
     // 事件委托挂在表容器上，表头和行由 JS 重绘也不受影响
     for (const [table, kind] of [[els.ptable, 'processes'], [els.detailTable, 'details']]) {
       table.addEventListener('click', (e) => {
         const th = e.target.closest('th[data-key]');
         if (th) { setSort(kind, th.dataset.key); return; }
+        if (kind === 'processes') {
+          const tog = e.target.closest('[data-group-toggle]');
+          if (tog) { toggleGroup(tog.dataset.groupToggle); return; }
+          const gtr = e.target.closest('tbody tr[data-group]');
+          if (gtr) { selectGroup(gtr.dataset.group); return; }
+        }
         const tr = e.target.closest('tbody tr[data-pid]');
         if (tr) selectProcess(Number(tr.dataset.pid));
       });
       table.addEventListener('dblclick', (e) => {
+        if (kind === 'processes') {
+          const gtr = e.target.closest('tbody tr[data-group]');
+          if (gtr) { toggleGroup(gtr.dataset.group); return; }
+        }
         const tr = e.target.closest('tbody tr[data-pid]');
         if (!tr) return;
         selectProcess(Number(tr.dataset.pid));
@@ -2603,6 +2886,7 @@ button{ color: inherit; }
     $('#ic-clear').innerHTML = ICON.x;
     $('#ic-refresh').innerHTML = ICON.refresh;
     $('#ic-side').innerHTML = ICON.panel;
+    $('#ic-settings').innerHTML = ICON.gear;
     $$('[data-icon]').forEach((el) => { el.innerHTML = ICON[el.dataset.icon] || ''; });
     els.toastIc.innerHTML = ICON.check;
     els.pinChip.innerHTML = `${ICON.pin}已置顶`;
@@ -2624,12 +2908,15 @@ button{ color: inherit; }
     state.memHist = Array.from({ length: 60 }, (_, i) => clamp(initMemPct + Math.sin(i / 9) * 0.5, 0, 100));
 
     els.tableWrap.classList.toggle('compact', !state.detailed);
+    document.documentElement.dataset.theme = state.appearance;
+    els.setRefresh.value = String(state.refreshMs);
+    els.setAppearance.value = state.appearance;
     updateMenuChecks();
     syncMenuState();
     bindEvents();
 
     sample(false);
-    window.setInterval(() => sample(false), 1000);
+    restartRefreshTimer();
   }
 
   init();
