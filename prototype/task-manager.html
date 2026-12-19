@@ -1,0 +1,2573 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务管理器 · 原型</title>
+<style>
+/* ============ 设计令牌 ============ */
+:root{
+  color-scheme: light;
+  --bg: #eef1f6;
+  --win-bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f6f7f9;
+  --side-bg: #f7f8fa;
+  --side-active: #e9f0fe;
+  --titlebar: #f7f8fa;
+  --border: #e6e8ed;
+  --border-strong: #d5d9e0;
+  --text: #1c2027;
+  --text-2: #475061;
+  --muted: #7a8494;
+  --accent: #2f6fed;
+  --accent-hover: #235fd6;
+  --accent-fg: #ffffff;
+  --accent-soft: #e9f0fe;
+  --sel: #e9f0fe;
+  --hover: #f4f6f9;
+  --danger: #d93025;
+  --danger-soft: #fdecea;
+  --ok: #178a50;
+  --warn: #b7680a;
+  --grid: #e9edf3;
+  --chart-cpu: #2f6fed;
+  --chart-mem: #7c5cff;
+  --scroll: #c9cfd9;
+  --shadow: 0 24px 70px rgba(19, 32, 60, .22), 0 2px 8px rgba(19, 32, 60, .08);
+  --dropdown-shadow: 0 10px 30px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme: dark;
+    --bg: #0e1116;
+    --win-bg: #161a21;
+    --surface: #1a1f27;
+    --surface-2: #20262f;
+    --side-bg: #171b22;
+    --side-active: #1f2c47;
+    --titlebar: #1b2028;
+    --border: #2a303b;
+    --border-strong: #343c49;
+    --text: #e8ebf0;
+    --text-2: #b3bcc9;
+    --muted: #8590a0;
+    --accent: #6c9bff;
+    --accent-hover: #86acff;
+    --accent-fg: #0c1220;
+    --accent-soft: #1e2a45;
+    --sel: #1f2c47;
+    --hover: #1e242d;
+    --danger: #ff6b5e;
+    --danger-soft: #3a2020;
+    --ok: #4cc38a;
+    --warn: #e0a34a;
+    --grid: #2a313c;
+    --chart-cpu: #6c9bff;
+    --chart-mem: #a78bfa;
+    --scroll: #3a4352;
+    --shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+    --dropdown-shadow: 0 12px 34px rgba(0, 0, 0, .55);
+  }
+}
+
+/* ============ 基础 ============ */
+*, *::before, *::after{ box-sizing: border-box; }
+[hidden]{ display: none !important; }
+html, body{ height: 100%; }
+body{
+  margin: 0;
+  min-height: 100vh;
+  padding: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  background:
+    radial-gradient(1100px 560px at 12% -5%, rgba(88, 131, 255, .20), transparent 55%),
+    radial-gradient(900px 560px at 105% 105%, rgba(139, 92, 246, .16), transparent 55%),
+    var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+button, input{ font-family: inherit; }
+button{ color: inherit; }
+:focus-visible{ outline: 2px solid var(--accent); outline-offset: 2px; }
+.ic{ display: inline-grid; place-items: center; }
+.ic svg{ display: block; }
+
+/* 细滚动条 */
+*{ scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; }
+::-webkit-scrollbar{ width: 10px; height: 10px; }
+::-webkit-scrollbar-track{ background: transparent; }
+::-webkit-scrollbar-thumb{
+  background: var(--scroll);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 8px;
+}
+
+/* ============ 窗口外壳 ============ */
+.window{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(1140px, calc(100vw - 48px));
+  height: min(730px, calc(100vh - 48px));
+  min-height: 520px;
+  background: var(--win-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transition: width .22s ease, height .22s ease, border-radius .22s ease;
+}
+.window.maximized{
+  width: calc(100vw - 48px);
+  height: calc(100vh - 48px);
+  border-radius: 6px;
+}
+.window.pinned{
+  box-shadow: 0 24px 70px rgba(47, 111, 237, .26), 0 2px 8px rgba(19, 32, 60, .08);
+  border-color: var(--accent);
+}
+
+/* 标题栏 */
+.titlebar{
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  background: var(--titlebar);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.tb-left{ display: flex; align-items: center; gap: 8px; min-width: 0; }
+.app-mark{
+  width: 22px; height: 22px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 7px;
+  color: #fff;
+  background: linear-gradient(135deg, #2f6fed, #7c5cff);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+}
+.app-mark svg{ width: 14px; height: 14px; }
+.tb-title{ font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+.badge-proto{
+  font-size: 10px; line-height: 1.6;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.pin-chip{
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 1.6;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.pin-chip svg{ width: 11px; height: 11px; }
+.tb-controls{ display: flex; align-self: stretch; }
+.tb-btn{
+  width: 46px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  display: grid; place-items: center;
+}
+.tb-btn svg{ width: 12px; height: 12px; }
+.tb-btn:hover{ background: var(--hover); color: var(--text); }
+.tb-btn.close:hover{ background: #e81123; color: #fff; }
+
+/* 菜单栏 */
+.menubar{
+  flex: none;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 60;
+  user-select: none;
+}
+.menu{ position: relative; }
+.menu-trigger{
+  border: 0; background: transparent;
+  font-size: 13px; line-height: 1;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.menu-trigger:hover, .menu.open .menu-trigger{ background: var(--hover); }
+.dropdown{
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 236px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--dropdown-shadow);
+  z-index: 80;
+}
+.menu.open .dropdown{ display: block; animation: menuIn .1s ease-out; }
+.mi{
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  border: 0; background: transparent;
+  font-size: 13px; line-height: 1.2;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mi:hover:not(:disabled){ background: var(--hover); }
+.mi:disabled{ color: var(--muted); opacity: .5; cursor: default; }
+.mi-check{
+  flex: none;
+  width: 14px; height: 14px;
+  display: grid; place-items: center;
+  color: var(--accent);
+}
+.mi-check svg{ width: 12px; height: 12px; visibility: hidden; }
+.mi.checked .mi-check svg{ visibility: visible; }
+.mi-label{ flex: 1; }
+.mi-key{ color: var(--muted); font-size: 11.5px; margin-left: 26px; }
+.menu-sep{ height: 1px; margin: 4px 6px; background: var(--border); }
+.mi.danger{ color: var(--danger); }
+
+/* 左侧导航 + 右侧顶栏 + 工具 */
+.shell{ flex: 1; min-height: 0; display: flex; }
+.sidebar{
+  flex: none;
+  width: 196px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 8px 12px;
+  background: var(--side-bg);
+  border-right: 1px solid var(--border);
+  overflow: auto;
+  user-select: none;
+}
+.side-nav{ display: flex; flex-direction: column; gap: 2px; }
+.side-item{
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.side-item:hover{ background: var(--hover); color: var(--text); }
+.side-item.active{ background: var(--side-active); color: var(--text); font-weight: 600; }
+.side-item.active::before{
+  content: "";
+  position: absolute;
+  left: 0; top: 8px; bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.side-ico{
+  flex: none;
+  width: 18px; height: 18px;
+  display: grid; place-items: center;
+  color: var(--text-2);
+}
+.side-item.active .side-ico{ color: var(--accent); }
+.side-ico svg{ width: 17px; height: 17px; display: block; }
+.side-foot{ margin-top: auto; padding: 10px 2px 0; border-top: 1px solid var(--border); }
+.side-foot-card{
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.side-foot-title{ font-size: 11.5px; font-weight: 600; color: var(--text-2); }
+.side-foot-text{ margin-top: 3px; font-size: 11px; line-height: 1.55; color: var(--muted); }
+.main-col{ flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.pagebar{
+  flex: none;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+.page-head{ display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.page-title{ font-size: 16px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+.page-sub{ font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.page-tools{ flex: none; display: flex; align-items: center; gap: 8px; }
+.newtask-btn{
+  height: 28px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.newtask-btn .ic svg{ width: 12px; height: 12px; }
+.search{
+  display: flex; align-items: center; gap: 6px;
+  width: 228px; height: 28px;
+  padding: 0 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+}
+.search:focus-within{
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.search > .ic svg{ width: 14px; height: 14px; }
+.search input{
+  flex: 1; min-width: 0;
+  border: 0; outline: 0; background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.search input::placeholder{ color: var(--muted); }
+.search-clear{
+  flex: none;
+  width: 18px; height: 18px;
+  padding: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 4px;
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.search-clear:hover{ background: var(--hover); color: var(--text); }
+.search-clear .ic svg{ width: 10px; height: 10px; }
+.icon-btn{
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.icon-btn:hover{ background: var(--hover); color: var(--text); }
+.icon-btn .ic svg{ width: 14px; height: 14px; }
+.icon-btn.spin .ic svg{ animation: spin .6s ease; }
+
+/* ============ 内容区 ============ */
+.content{ flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--win-bg); }
+.view{ flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px; }
+.view.hidden{ display: none; }
+
+/* 概览卡片 */
+.summary{
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.card{
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.card-icon{
+  flex: none;
+  width: 30px; height: 30px;
+  display: grid; place-items: center;
+  border-radius: 8px;
+}
+.card-icon svg{ width: 16px; height: 16px; }
+.ci1{ color: #2f6fed; background: rgba(47, 111, 237, .10); }
+.ci2{ color: #0d9488; background: rgba(13, 148, 136, .10); }
+.ci3{ color: #7c5cff; background: rgba(124, 92, 255, .11); }
+.ci4{ color: #d97706; background: rgba(217, 119, 6, .11); }
+.card-body{ min-width: 0; }
+.card-label{ font-size: 11px; color: var(--muted); letter-spacing: .02em; white-space: nowrap; }
+.card-value{
+  font-size: 17px; font-weight: 600; line-height: 1.3;
+  letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.card-value small{ font-size: 11.5px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+.card-sub{
+  font-size: 11px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* 进程表格 */
+.table-wrap{
+  flex: 1; min-height: 0;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.ptable{
+  width: 100%;
+  min-width: 720px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+.ptable thead th{
+  position: sticky; top: 0; z-index: 2;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px; font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+.ptable thead th:first-child{ padding-left: 12px; }
+.ptable thead th:last-child{ padding-right: 12px; }
+.ptable.sortable thead th{ cursor: pointer; }
+.ptable.sortable thead th:hover{ color: var(--text); }
+.ptable thead th.num{ text-align: right; }
+.ptable thead th.sorted{ color: var(--text); }
+.sort-ind{ display: inline-block; width: 10px; margin-left: 2px; font-size: 9px; color: var(--accent); }
+.ptable tbody td{
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ptable tbody td:first-child{ padding-left: 12px; }
+.ptable tbody td:last-child{ padding-right: 12px; }
+.ptable tbody tr:last-child td{ border-bottom: 0; }
+.ptable tbody tr:hover td{ background: var(--hover); }
+.ptable tbody tr.selected td{ background: var(--sel); }
+.ptable tbody tr.selected td:first-child{ box-shadow: inset 2px 0 0 var(--accent); }
+.ptable tbody td.num{ text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.ptable tbody td.num.hot{ color: var(--accent); font-weight: 600; }
+.ptable tbody td.cell-user{ color: var(--text-2); }
+.ptable tbody tr.empty td{
+  height: 150px;
+  text-align: center;
+  color: var(--muted);
+  background: transparent !important;
+  cursor: default;
+}
+.name-cell{ display: flex; align-items: center; gap: 9px; min-width: 0; height: 44px; }
+.picon{
+  flex: none;
+  width: 26px; height: 26px;
+  display: grid; place-items: center;
+  border-radius: 7px;
+}
+.picon svg{ width: 14px; height: 14px; }
+.k-system{ background: rgba(47, 111, 237, .12); color: #2f6fed; }
+.k-service{ background: rgba(100, 116, 139, .15); color: #64748b; }
+.k-browser{ background: rgba(14, 165, 233, .13); color: #0284c7; }
+.k-app{ background: rgba(124, 92, 255, .13); color: #6d4aff; }
+.k-chat{ background: rgba(22, 163, 74, .13); color: #159947; }
+.k-terminal{ background: rgba(51, 65, 85, .14); color: #334155; }
+.k-folder{ background: rgba(245, 158, 11, .16); color: #d97706; }
+.k-shield{ background: rgba(220, 38, 38, .10); color: #dc2626; }
+.k-game{ background: rgba(236, 72, 153, .12); color: #db2777; }
+.k-music{ background: rgba(244, 63, 94, .11); color: #e11d48; }
+.k-search{ background: rgba(6, 182, 212, .12); color: #0891b2; }
+.k-pulse{ background: rgba(47, 111, 237, .14); color: #2f6fed; }
+@media (prefers-color-scheme: dark){
+  .k-system, .k-pulse{ color: #7ea6ff; }
+  .k-service{ color: #a6b3c4; }
+  .k-browser, .k-search{ color: #5bc8f0; }
+  .k-app{ color: #a993ff; }
+  .k-chat{ color: #5fd08e; }
+  .k-terminal{ color: #c2ccda; }
+  .k-folder{ color: #f0b357; }
+  .k-shield{ color: #ff8b80; }
+  .k-game{ color: #f78cc2; }
+  .k-music{ color: #ff8fa3; }
+}
+.pname{ display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pname .nm{ font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.pname .desc{ font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.st{ display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.st i{ width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--muted); }
+.st i.run{ background: var(--ok); }
+.st i.susp{ background: var(--muted); }
+.st i.hang{ background: var(--warn); }
+.dash{ color: var(--muted); }
+.ptable.detail-table{ min-width: 820px; }
+.ptable tbody td.cell-desc{ color: var(--muted); }
+
+/* 用户页 */
+.summary.three{ grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.user-cell{ display: flex; align-items: center; gap: 9px; min-width: 0; height: 44px; }
+.avatar{
+  flex: none;
+  width: 26px; height: 26px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px; font-weight: 600;
+}
+.avatar.sys{ background: rgba(100, 116, 139, .15); color: #64748b; }
+
+/* 启动项开关 */
+.switch-cell{ display: flex; align-items: center; gap: 8px; }
+.switch{
+  position: relative;
+  width: 34px; height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.switch::after{
+  content: "";
+  position: absolute; top: 2px; left: 2px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform .15s ease, background .15s ease;
+}
+.switch[aria-checked="true"]{ background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"]::after{ transform: translateX(16px); background: #fff; }
+.impact{ display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.impact i{ width: 6px; height: 6px; border-radius: 50%; }
+.impact.high i{ background: var(--danger); }
+.impact.mid i{ background: var(--warn); }
+.impact.low i{ background: var(--ok); }
+
+/* 应用历史记录的每小时柱状条 */
+.hist-bars{ display: inline-flex; align-items: flex-end; gap: 2px; height: 24px; width: 132px; }
+.hist-bars i{ flex: 1; min-width: 2px; border-radius: 1.5px; background: var(--accent); }
+
+/* 紧凑（小图标）模式 */
+.table-wrap.compact .ptable thead th{ height: 30px; }
+.table-wrap.compact .ptable tbody td{ height: 30px; font-size: 12px; }
+.table-wrap.compact .name-cell{ height: 30px; gap: 7px; }
+.table-wrap.compact .picon{ width: 18px; height: 18px; border-radius: 5px; }
+.table-wrap.compact .picon svg{ width: 11px; height: 11px; }
+.table-wrap.compact .pname .nm{ font-weight: 500; }
+
+/* ============ 性能页 ============ */
+.perf-meta{
+  flex: none;
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 4px 18px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.perf-meta b{ color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.perf-meta .meta-title{ color: var(--text); font-weight: 600; font-size: 13px; margin-right: 2px; }
+.perf-grid{
+  flex: 1; min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.perf-card{
+  display: flex; flex-direction: column;
+  min-height: 0; min-width: 0;
+  padding: 14px 16px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.pc-head{ display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex: none; }
+.pc-title{ font-size: 13px; font-weight: 600; }
+.pc-sub{ font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.pc-big{
+  font-size: 30px; font-weight: 600; line-height: 1;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pc-big small{ font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 2px; }
+.chart-box{ flex: 1; min-height: 140px; margin-top: 10px; position: relative; }
+.chart-box canvas{ width: 100%; height: 100%; display: block; }
+.chart-axis{ display: flex; justify-content: space-between; margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+.pc-stats{
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--border);
+}
+.pc-stats div{ min-width: 0; }
+.pc-stats dt{ font-size: 10.5px; color: var(--muted); margin-bottom: 2px; white-space: nowrap; }
+.pc-stats dd{
+  margin: 0;
+  font-size: 12.5px; font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ============ 状态栏 ============ */
+.statusbar{
+  flex: none;
+  height: 28px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  user-select: none;
+}
+.sb-left, .sb-right{ display: flex; align-items: center; gap: 8px; min-width: 0; }
+.statusbar b{ color: var(--text-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.statusbar i{ width: 1px; height: 11px; background: var(--border-strong); display: inline-block; }
+.demo-pill{
+  font-size: 10.5px; line-height: 1.7;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface);
+}
+
+/* ============ 提示条 / 右键菜单 ============ */
+.toast{
+  position: absolute;
+  left: 50%; bottom: 44px;
+  transform: translate(-50%, 8px);
+  display: flex; align-items: center; gap: 8px;
+  max-width: 80%;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(24, 28, 36, .94);
+  color: #fff;
+  font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+  z-index: 200;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.toast.show{ opacity: 1; transform: translate(-50%, 0); }
+.toast svg{ width: 14px; height: 14px; color: #7ee2a8; flex: none; }
+.ctx-menu{
+  position: fixed;
+  min-width: 196px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--dropdown-shadow);
+  z-index: 300;
+}
+
+/* ============ 对话框 ============ */
+.dlg-overlay{
+  position: absolute; inset: 0;
+  z-index: 150;
+  display: grid; place-items: center;
+  padding: 24px;
+  background: rgba(12, 18, 30, .36);
+  backdrop-filter: blur(1.5px);
+  animation: fadeIn .12s ease-out;
+}
+.dlg{
+  width: min(380px, 100%);
+  max-height: 100%;
+  display: flex; flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .30);
+  overflow: hidden;
+  animation: popIn .14s ease-out;
+}
+.dlg-head{ display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 0; flex: none; }
+.dlg-title{ font-size: 14px; font-weight: 600; }
+.dlg-x{
+  width: 24px; height: 24px;
+  padding: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+}
+.dlg-x:hover{ background: var(--hover); color: var(--text); }
+.dlg-x svg{ width: 11px; height: 11px; }
+.dlg-body{
+  padding: 10px 16px 14px;
+  overflow: auto;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.dlg-text{ margin: 2px 0 0; }
+.dlg-foot{ flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 0 16px 16px; }
+.btn{
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover{ background: var(--hover); }
+.btn.primary{ background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.btn.primary:hover{ background: var(--accent-hover); border-color: var(--accent-hover); filter: none; }
+.btn.danger{ background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger:hover{ filter: brightness(.94); }
+.btn:disabled{ opacity: .45; cursor: default; pointer-events: none; }
+.dlg-lead{ color: var(--text-2); }
+.field-label{ display: block; margin: 12px 0 5px; color: var(--text); font-size: 12.5px; }
+.text-input{
+  width: 100%; height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.text-input:focus{
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.check-row{
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 12px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.check-row input{ width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.dlg-about{ display: flex; flex-direction: column; align-items: center; text-align: center; gap: 5px; padding: 2px 0 2px; }
+.about-mark{ width: 44px; height: 44px; border-radius: 12px; margin-bottom: 6px; }
+.about-mark svg{ width: 22px; height: 22px; }
+.about-name{ font-size: 15px; font-weight: 600; color: var(--text); }
+.about-name .badge-proto{ margin-left: 4px; vertical-align: 2px; }
+.about-ver{ font-size: 12px; color: var(--muted); }
+.about-note{ margin-top: 6px; font-size: 12px; line-height: 1.65; color: var(--text-2); }
+
+/* ============ 最小化 / 退出 / 电源 ============ */
+.restore-pill{
+  position: fixed;
+  left: 50%; bottom: 28px;
+  transform: translateX(-50%);
+  display: flex; align-items: center; gap: 9px;
+  padding: 9px 16px 9px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  box-shadow: var(--dropdown-shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  z-index: 400;
+  animation: popIn .16s ease-out;
+}
+.restore-pill .app-mark{ width: 20px; height: 20px; border-radius: 6px; }
+.restore-pill .app-mark svg{ width: 12px; height: 12px; }
+.restore-pill .pill-hint{ color: var(--muted); }
+.restore-pill:hover{ border-color: var(--accent); }
+.full-screen{
+  position: fixed; inset: 0;
+  z-index: 500;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+  background: rgba(10, 14, 22, .55);
+  backdrop-filter: blur(16px) saturate(1.1);
+  animation: fadeIn .18s ease-out;
+}
+.fs-card{
+  width: min(360px, 100%);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  gap: 8px;
+  padding: 28px 24px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.fs-card .app-mark{ width: 44px; height: 44px; border-radius: 12px; margin-bottom: 4px; }
+.fs-card .app-mark svg{ width: 22px; height: 22px; }
+.fs-title{ font-size: 16px; font-weight: 600; }
+.fs-text{ font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.fs-btn{ margin-top: 8px; }
+.fs-ic{
+  width: 44px; height: 44px;
+  display: grid; place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+.fs-ic svg{ width: 20px; height: 20px; }
+.spinner{
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin .8s linear infinite;
+}
+
+/* ============ 动画 ============ */
+@keyframes fadeIn{ from{ opacity: 0; } to{ opacity: 1; } }
+@keyframes popIn{ from{ opacity: 0; transform: translateY(4px) scale(.985); } to{ opacity: 1; transform: none; } }
+@keyframes menuIn{ from{ opacity: 0; transform: translateY(-3px); } to{ opacity: 1; transform: none; } }
+@keyframes spin{ to{ transform: rotate(360deg); } }
+
+/* ============ 响应式 ============ */
+@media (max-width: 900px){
+  body{ padding: 12px; }
+  .window{ width: calc(100vw - 24px); height: calc(100vh - 24px); }
+  .window.maximized{ width: calc(100vw - 24px); height: calc(100vh - 24px); }
+  .summary{ grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary.three{ grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sidebar{ width: 164px; }
+  .page-sub{ display: none; }
+  .perf-grid{ grid-template-columns: 1fr; overflow: auto; }
+  .perf-card{ min-height: 320px; }
+  .search{ width: 150px; }
+  .sb-right span:nth-child(3), .sb-right i:nth-of-type(2){ display: none; }
+}
+@media (prefers-reduced-motion: reduce){
+  *, *::before, *::after{ animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+</style>
+</head>
+<body>
+
+<div class="window" id="window" role="application" aria-label="任务管理器原型">
+
+  <!-- 标题栏 -->
+  <header class="titlebar">
+    <div class="tb-left">
+      <span class="app-mark" id="app-mark"></span>
+      <span class="tb-title">任务管理器</span>
+      <span class="badge-proto">原型</span>
+      <span class="pin-chip" id="pin-chip" hidden></span>
+    </div>
+    <div class="tb-controls">
+      <button class="tb-btn" id="btn-min" type="button" aria-label="最小化" title="最小化"><span class="ic" id="ic-min"></span></button>
+      <button class="tb-btn" id="btn-max" type="button" aria-label="最大化" title="最大化"><span class="ic" id="ic-max"></span></button>
+      <button class="tb-btn close" id="btn-close" type="button" aria-label="关闭" title="关闭"><span class="ic" id="ic-close"></span></button>
+    </div>
+  </header>
+
+  <!-- 菜单栏 -->
+  <nav class="menubar" id="menubar" role="menubar" aria-label="主菜单">
+    <div class="menu" data-menu="file">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">文件</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="mi" type="button" role="menuitem" data-action="quit"><span class="mi-check"></span><span class="mi-label">退出管理器</span></button>
+      </div>
+    </div>
+    <div class="menu" data-menu="options">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">选项</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitemcheckbox" aria-checked="false" data-action="toggle-top"><span class="mi-check"></span><span class="mi-label">总在最前</span></button>
+      </div>
+    </div>
+    <div class="menu" data-menu="view">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">查看</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitem" data-action="refresh"><span class="mi-check"></span><span class="mi-label">立即刷新</span><span class="mi-key">F5</span></button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="mi" type="button" role="menuitemradio" aria-checked="false" data-action="view-compact"><span class="mi-check"></span><span class="mi-label">小图标</span></button>
+        <button class="mi" type="button" role="menuitemradio" aria-checked="true" data-action="view-detailed"><span class="mi-check"></span><span class="mi-label">详细列表</span></button>
+      </div>
+    </div>
+    <div class="menu" data-menu="power">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">关机</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitem" data-action="shutdown"><span class="mi-check"></span><span class="mi-label">关机…</span></button>
+        <button class="mi" type="button" role="menuitem" data-action="logoff"><span class="mi-check"></span><span class="mi-label">注销…</span></button>
+      </div>
+    </div>
+    <div class="menu" data-menu="help">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">帮助</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitem" data-action="about"><span class="mi-check"></span><span class="mi-label">关于任务管理器</span></button>
+      </div>
+    </div>
+    <div class="menu" data-menu="process">
+      <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">进程</button>
+      <div class="dropdown" role="menu">
+        <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
+        <div class="menu-sep" role="separator"></div>
+        <button class="mi" type="button" role="menuitem" data-action="switch"><span class="mi-check"></span><span class="mi-label">切换到此进程</span></button>
+        <button class="mi" type="button" role="menuitem" data-action="kill"><span class="mi-check"></span><span class="mi-label">结束任务</span></button>
+        <button class="mi danger" type="button" role="menuitem" data-action="kill-tree"><span class="mi-check"></span><span class="mi-label">结束进程树</span></button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- 主体：左侧导航 + 右侧页面 -->
+  <div class="shell">
+    <aside class="sidebar" aria-label="主导航">
+      <nav class="side-nav">
+        <button class="side-item active" type="button" data-page="processes" aria-current="page"><span class="side-ico" data-icon="grid"></span><span>进程</span></button>
+        <button class="side-item" type="button" data-page="perf"><span class="side-ico" data-icon="perf"></span><span>性能</span></button>
+        <button class="side-item" type="button" data-page="history"><span class="side-ico" data-icon="history"></span><span>应用历史记录</span></button>
+        <button class="side-item" type="button" data-page="startup"><span class="side-ico" data-icon="speed"></span><span>启动应用</span></button>
+        <button class="side-item" type="button" data-page="users"><span class="side-ico" data-icon="users"></span><span>用户</span></button>
+        <button class="side-item" type="button" data-page="details"><span class="side-ico" data-icon="list"></span><span>详细信息</span></button>
+        <button class="side-item" type="button" data-page="services"><span class="side-ico" data-icon="services"></span><span>服务</span></button>
+      </nav>
+      <div class="side-foot">
+        <div class="side-foot-card">
+          <div class="side-foot-title">设计目标</div>
+          <div class="side-foot-text">Rust + CPUI · CPU 渲染<br>稳态内存 ≤ 50 MB</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <!-- 右侧顶栏：原先的顶部子页签与搜索/刷新移到这里；导航改由左侧栏承担 -->
+      <div class="pagebar">
+        <div class="page-head">
+          <span class="page-title" id="page-title">进程</span>
+          <span class="page-sub" id="page-sub">--</span>
+        </div>
+        <div class="page-tools">
+          <label class="search" id="search-wrap">
+            <span class="ic" id="ic-search"></span>
+            <input id="filter" type="text" inputmode="search" placeholder="搜索名称、PID 或用户" autocomplete="off" spellcheck="false" aria-label="搜索进程">
+            <button class="search-clear" id="filter-clear" type="button" aria-label="清除搜索" hidden><span class="ic" id="ic-clear"></span></button>
+          </label>
+          <button class="icon-btn" id="btn-refresh" type="button" title="立即刷新 (F5)" aria-label="立即刷新"><span class="ic" id="ic-refresh"></span></button>
+          <button class="btn primary newtask-btn" id="btn-new-task" type="button" data-action="new-task"><span class="ic" id="ic-new"></span>新建任务</button>
+        </div>
+      </div>
+
+      <!-- 内容 -->
+      <main class="content">
+        <!-- 进程页 -->
+        <section class="view" id="view-processes" role="region" aria-label="进程">
+      <div class="summary">
+        <div class="card">
+          <span class="card-icon ci1" id="ci-proc"></span>
+          <div class="card-body">
+            <div class="card-label">进程</div>
+            <div class="card-value" id="sum-proc">--</div>
+            <div class="card-sub" id="sum-proc-sub">所有进程</div>
+          </div>
+        </div>
+        <div class="card">
+          <span class="card-icon ci2" id="ci-cpu"></span>
+          <div class="card-body">
+            <div class="card-label">CPU 使用率</div>
+            <div class="card-value"><span id="sum-cpu">--</span><small>%</small></div>
+            <div class="card-sub">16 个逻辑处理器</div>
+          </div>
+        </div>
+        <div class="card">
+          <span class="card-icon ci3" id="ci-mem"></span>
+          <div class="card-body">
+            <div class="card-label">内存使用率</div>
+            <div class="card-value"><span id="sum-mem">--</span><small>%</small></div>
+            <div class="card-sub" id="sum-mem-sub">-- / 16.0 GB</div>
+          </div>
+        </div>
+        <div class="card">
+          <span class="card-icon ci4" id="ci-user"></span>
+          <div class="card-body">
+            <div class="card-label">当前用户</div>
+            <div class="card-value" style="font-size:15px">YG</div>
+            <div class="card-sub">管理员 · 会话 1</div>
+          </div>
+        </div>
+      </div>
+      <div class="table-wrap" id="table-wrap">
+        <table class="ptable sortable" id="ptable" aria-label="进程列表"></table>
+      </div>
+    </section>
+
+    <!-- 性能页 -->
+    <section class="view hidden" id="view-perf" role="region" aria-label="性能">
+      <div class="perf-meta">
+        <span class="meta-title">系统摘要</span>
+        <span>进程 <b id="pm-procs">--</b></span>
+        <span>线程 <b id="pm-threads">--</b></span>
+        <span>句柄 <b id="pm-handles">--</b></span>
+        <span>当前用户 <b>YG · 管理员</b></span>
+      </div>
+      <div class="perf-grid">
+        <article class="perf-card">
+          <div class="pc-head">
+            <div>
+              <div class="pc-title">CPU</div>
+              <div class="pc-sub">利用率</div>
+            </div>
+            <div class="pc-big"><span id="perf-cpu">--</span><small>%</small></div>
+          </div>
+          <div class="chart-box"><canvas id="cpu-chart" aria-label="CPU 使用率曲线"></canvas></div>
+          <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+          <dl class="pc-stats">
+            <div><dt>逻辑处理器</dt><dd>16</dd></div>
+            <div><dt>基准速度</dt><dd>3.40 GHz</dd></div>
+            <div><dt>正常运行时间</dt><dd id="stat-uptime">--</dd></div>
+            <div><dt>进程</dt><dd id="stat-procs">--</dd></div>
+            <div><dt>线程</dt><dd id="stat-threads">--</dd></div>
+            <div><dt>句柄</dt><dd id="stat-handles">--</dd></div>
+          </dl>
+        </article>
+        <article class="perf-card">
+          <div class="pc-head">
+            <div>
+              <div class="pc-title">内存</div>
+              <div class="pc-sub">使用中 · <span id="perf-mem-used">--</span> GB</div>
+            </div>
+            <div class="pc-big"><span id="perf-mem">--</span><small>%</small></div>
+          </div>
+          <div class="chart-box"><canvas id="mem-chart" aria-label="内存使用率曲线"></canvas></div>
+          <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+          <dl class="pc-stats">
+            <div><dt>总量</dt><dd>16.0 GB</dd></div>
+            <div><dt>可用</dt><dd id="stat-mem-avail">--</dd></div>
+            <div><dt>已提交</dt><dd id="stat-mem-commit">--</dd></div>
+            <div><dt>已缓存</dt><dd>3.6 GB</dd></div>
+            <div><dt>分页池</dt><dd id="stat-mem-paged">--</dd></div>
+            <div><dt>非分页池</dt><dd id="stat-mem-nonpaged">--</dd></div>
+          </dl>
+        </article>
+      </div>
+    </section>
+
+        <!-- 应用历史记录 -->
+        <section class="view hidden" id="view-history" role="region" aria-label="应用历史记录">
+          <div class="table-wrap">
+            <table class="ptable" id="history-table" aria-label="应用历史记录"></table>
+          </div>
+        </section>
+
+        <!-- 启动应用 -->
+        <section class="view hidden" id="view-startup" role="region" aria-label="启动应用">
+          <div class="table-wrap">
+            <table class="ptable" id="startup-table" aria-label="启动应用"></table>
+          </div>
+        </section>
+
+        <!-- 用户 -->
+        <section class="view hidden" id="view-users" role="region" aria-label="用户">
+          <div class="summary three" id="users-summary"></div>
+          <div class="table-wrap">
+            <table class="ptable" id="users-table" aria-label="用户"></table>
+          </div>
+        </section>
+
+        <!-- 详细信息 -->
+        <section class="view hidden" id="view-details" role="region" aria-label="详细信息">
+          <div class="table-wrap">
+            <table class="ptable sortable detail-table" id="detail-table" aria-label="进程详细信息"></table>
+          </div>
+        </section>
+
+        <!-- 服务 -->
+        <section class="view hidden" id="view-services" role="region" aria-label="服务">
+          <div class="table-wrap">
+            <table class="ptable" id="services-table" aria-label="服务"></table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 状态栏 -->
+  <footer class="statusbar">
+    <div class="sb-left">
+      <span>进程 <b id="sb-procs">--</b></span><i></i>
+      <span>CPU <b id="sb-cpu">--</b></span><i></i>
+      <span>内存 <b id="sb-mem">--</b></span>
+    </div>
+    <div class="sb-right">
+      <span>用户 <b>YG · 管理员</b></span><i></i>
+      <span>刷新于 <b id="sb-time">--:--:--</b></span>
+      <span class="demo-pill" title="页面中的进程与数值均为演示数据">演示数据</span>
+    </div>
+  </footer>
+
+  <!-- 提示条 -->
+  <div class="toast" id="toast" role="status" aria-live="polite">
+    <span class="ic" id="toast-ic"></span>
+    <span id="toast-text"></span>
+  </div>
+</div>
+
+<!-- 右键菜单（挂在 body 上，使用 fixed 定位） -->
+<div class="ctx-menu" id="ctx-menu" role="menu" hidden></div>
+
+<!-- 最小化恢复条 -->
+<button class="restore-pill" id="restore-pill" type="button" hidden>
+  <span class="app-mark" id="rs-mark"></span>
+  任务管理器 · 已最小化
+  <span class="pill-hint">点击恢复</span>
+</button>
+
+<!-- 退出后的页面 -->
+<div class="full-screen" id="quit-screen" hidden>
+  <div class="fs-card">
+    <span class="app-mark" id="quit-mark"></span>
+    <div class="fs-title">原型已退出</div>
+    <div class="fs-text">实际应用中，此时任务管理器进程已结束，窗口与采样线程一并释放。</div>
+    <button class="btn primary fs-btn" id="btn-reopen" type="button">重新打开原型</button>
+  </div>
+</div>
+
+<!-- 关机 / 注销演示 -->
+<div class="full-screen" id="power-screen" hidden>
+  <div class="fs-card">
+    <div class="fs-ic" id="power-icon"></div>
+    <div class="fs-title" id="power-title">正在关机…</div>
+    <div class="fs-text" id="power-text">正在关闭后台服务，请稍候。</div>
+    <button class="btn primary fs-btn" id="btn-power-restart" type="button" hidden>重新启动演示</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ============================================================
+  // 小工具
+  // ============================================================
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const fmtNum = (n) => Number(n).toLocaleString('zh-CN');
+  const fmtClock = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtUptime = (sec) => {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return `${d} 天 ${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+  };
+  const fmtMemMB = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`);
+  const fmtCpuTime = (sec) => {
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+  };
+
+  // ============================================================
+  // 图标（线性 SVG，全部内联，不依赖网络）
+  // ============================================================
+  const svg = (inner) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  const ICON = {
+    pulse: svg('<path d="M1.6 8.6h2.6l1.5-4.1 2.6 8 1.6-3.9h4.5"/>'),
+    gear: svg('<circle cx="8" cy="8" r="2.3"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>'),
+    service: svg('<path d="M8 1.8 13.2 4.7v6.6L8 14.2 2.8 11.3V4.7L8 1.8Z"/><path d="M2.9 4.8 8 7.6l5.1-2.8M8 7.6v6.5"/>'),
+    browser: svg('<circle cx="8" cy="8" r="6"/><path d="M2.2 8h11.6M8 2a9 9 0 0 1 0 12M8 2a9 9 0 0 0 0 12"/>'),
+    app: svg('<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 6h12"/>'),
+    chat: svg('<path d="M2.2 3.6a1.6 1.6 0 0 1 1.6-1.6h8.4a1.6 1.6 0 0 1 1.6 1.6v6a1.6 1.6 0 0 1-1.6 1.6H7L3.9 13.8v-2.6h-.1a1.6 1.6 0 0 1-1.6-1.6v-6Z"/>'),
+    terminal: svg('<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.8"/><path d="m4.6 6.4 2 1.7-2 1.7M8.3 10h3"/>'),
+    folder: svg('<path d="M1.8 4.4a1.4 1.4 0 0 1 1.4-1.4h3l1.3 1.5h5.3a1.4 1.4 0 0 1 1.4 1.4v5.7a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4V4.4Z"/>'),
+    shield: svg('<path d="M8 1.6 13 3.4v4.2c0 3-2 5.3-5 6.6-3-1.3-5-3.6-5-6.6V3.4l5-1.8Z"/><path d="m5.8 7.8 1.6 1.6 3-3.2"/>'),
+    game: svg('<path d="M5.3 5.3h5.4a3.1 3.1 0 0 1 3.1 3.6l-.4 2.1a1.7 1.7 0 0 1-2.9.8l-1-1.1H6.5l-1 1.1a1.7 1.7 0 0 1-2.9-.8l-.4-2.1a3.1 3.1 0 0 1 3.1-3.6Z"/><path d="M5.2 8.6v2M4.2 9.6h2M10.8 8.6h.01M12 9.8h.01"/>'),
+    music: svg('<path d="M6.4 12.4V4.2l6-1.2v8.2"/><circle cx="4.8" cy="12.4" r="1.6"/><circle cx="10.8" cy="11.2" r="1.6"/>'),
+    search: svg('<circle cx="7" cy="7" r="4.4"/><path d="m10.4 10.4 3.2 3.2"/>'),
+    refresh: svg('<path d="M13.2 6.3A5.6 5.6 0 0 0 3 4.7M2.8 9.7A5.6 5.6 0 0 0 13 11.3"/><path d="M13.3 2.6v3.8H9.6M2.7 13.4v-3.8h3.7"/>'),
+    pin: svg('<path d="M9.6 1.8 14.2 6.4l-2 .7-2.6 2.6-.2 2.7-1.4 1.4-2.2-4.1-3-3 1.4-1.4 2.7-.2L9 3.8l.6-2Z"/><path d="m5.8 11.6-3.2 3"/>'),
+    x: svg('<path d="m4 4 8 8M12 4l-8 8"/>'),
+    check: svg('<path d="m3 8.4 3.1 3.1L13 4.6"/>'),
+    cpu: svg('<rect x="3.6" y="3.6" width="8.8" height="8.8" rx="1.6"/><rect x="6.2" y="6.2" width="3.6" height="3.6" rx=".6"/><path d="M6.4 1.8v1.8M9.6 1.8v1.8M6.4 12.4v1.8M9.6 12.4v1.8M1.8 6.4h1.8M1.8 9.6h1.8M12.4 6.4h1.8M12.4 9.6h1.8"/>'),
+    memory: svg('<rect x="2" y="4.4" width="12" height="7.2" rx="1.4"/><path d="M4.8 11.6v1.6M8 11.6v1.6M11.2 11.6v1.6M5 7.2h6"/>'),
+    users: svg('<circle cx="6.2" cy="5.4" r="2.2"/><path d="M2.2 13.2a4 4 0 0 1 8 0"/><path d="M10.8 3.6a2.2 2.2 0 0 1 0 4.2M12 9.6a3.6 3.6 0 0 1 2 3.4"/>'),
+    layers: svg('<path d="m8 2 5.6 2.9L8 7.8 2.4 4.9 8 2Z"/><path d="m2.8 8 5.2 2.7L13.2 8M2.8 11.1 8 13.8l5.2-2.7"/>'),
+    minimize: svg('<path d="M3 8h10"/>'),
+    maximize: svg('<rect x="3" y="3" width="10" height="10" rx="1.2"/>'),
+    restore: svg('<rect x="3" y="5" width="8.5" height="8.5" rx="1.2"/><path d="M5.5 5V3.5A1.5 1.5 0 0 1 7 2h5.5A1.5 1.5 0 0 1 14 3.5V9a1.5 1.5 0 0 1-1.5 1.5H11"/>'),
+    power: svg('<path d="M8 1.8v6"/><path d="M4.2 4.2a5.6 5.6 0 1 0 7.6 0"/>'),
+    logout: svg('<path d="M6 2.4h6.2A1.6 1.6 0 0 1 13.8 4v8a1.6 1.6 0 0 1-1.6 1.6H6"/><path d="M8.6 8H2M4.8 5.6 2.4 8l2.4 2.4"/>'),
+    plus: svg('<path d="M8 3v10M3 8h10"/>'),
+    // 左侧导航图标
+    grid: svg('<rect x="2" y="2" width="5" height="7" rx="1"/><rect x="9" y="2" width="5" height="4.5" rx="1"/><rect x="9" y="8.5" width="5" height="5.5" rx="1"/><rect x="2" y="11" width="5" height="3" rx="1"/>'),
+    perf: svg('<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M4 9h2l1.2-3 2 6 1.2-3H12"/>'),
+    history: svg('<path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4"/><path d="M2.8 3.2v2.4h2.4"/><path d="M8 5.4V8l1.8 1.1"/>'),
+    speed: svg('<path d="M2 11.5a6 6 0 1 1 12 0"/><path d="m8 9.5 3-3.6"/><circle cx="8" cy="9.8" r="1"/>'),
+    list: svg('<path d="M6 4h7.5M6 8h7.5M6 12h7.5"/><circle cx="3" cy="4" r=".8"/><circle cx="3" cy="8" r=".8"/><circle cx="3" cy="12" r=".8"/>'),
+    services: svg('<path d="M8 2.2l4.9 2.8v5.9L8 13.8l-4.9-2.9V5L8 2.2Z"/><circle cx="8" cy="8" r="2.1"/>')
+  };
+
+  // ============================================================
+  // 演示数据（进程指纹：名称/图标/基础占用等）
+  // ============================================================
+  // [名称, 图标, PID, 用户, 状态, 基础CPU%, 基础内存MB, 线程, 句柄, 描述, 父PID?]
+  const SEED = [
+    ['系统中断', 'system', 0, '系统', '运行中', 0.4, null, 1, 0, '系统中断'],
+    ['安全系统', 'shield', 4, '系统', '运行中', 0.1, 0.2, 146, 0, 'Windows 安全系统进程'],
+    ['内存压缩', 'system', 1236, '系统', '运行中', 0.7, 216.5, 4, 0, 'Windows 内存压缩'],
+    ['服务主进程', 'service', 1120, '系统', '运行中', 0.1, 8.1, 12, 412, 'services.exe'],
+    ['本地安全机构进程', 'shield', 760, '系统', '运行中', 0.2, 16.9, 17, 624, 'lsass.exe'],
+    ['服务主机: 本地系统 (网络受限)', 'service', 2084, '系统', '运行中', 0.2, 14.6, 18, 310, 'svchost.exe'],
+    ['服务主机: 本地服务 (无网络)', 'service', 1188, '系统', '运行中', 0.1, 9.8, 14, 268, 'svchost.exe'],
+    ['服务主机: 本地系统', 'service', 3520, '系统', '运行中', 0.2, 12.1, 22, 352, 'svchost.exe'],
+    ['服务主机: 本地服务 (网络受限)', 'service', 4760, '系统', '运行中', 0.1, 18.3, 26, 468, 'svchost.exe'],
+    ['服务主机: 本地系统 (网络)', 'service', 2896, '系统', '运行中', 0.2, 21.7, 24, 512, 'svchost.exe'],
+    ['打印后台处理程序', 'service', 2120, '系统', '运行中', 0.1, 11.2, 8, 244, 'spoolsv.exe'],
+    ['Windows 模块安装程序', 'service', 4188, '系统', '运行中', 0.6, 64.2, 11, 486, 'TiWorker.exe'],
+    ['NVIDIA 容器', 'service', 2044, '系统', '运行中', 0.1, 34.6, 15, 398, 'NVIDIA Container'],
+    ['Windows 音频设备图形隔离', 'service', 5612, '系统', '运行中', 0.3, 28.9, 12, 302, 'audiodg.exe'],
+    ['桌面窗口管理器', 'app', 1712, 'YG', '运行中', 1.6, 86.3, 19, 702, 'dwm.exe · 合成窗口管理器'],
+    ['Windows 资源管理器', 'folder', 5244, 'YG', '运行中', 0.7, 112.6, 64, 1482, 'explorer.exe'],
+    ['任务管理器', 'pulse', 8640, 'YG', '运行中', 0.2, 18.4, 6, 286, '轻量任务管理器（本原型）'],
+    ['Microsoft Edge', 'browser', 7312, 'YG', '运行中', 2.9, 384.5, 42, 1684, 'Microsoft Edge 浏览器'],
+    ['Microsoft Edge (渲染器)', 'browser', 28864, 'YG', '运行中', 0.9, 148.2, 18, 612, 'msedge.exe', 7312],
+    ['Microsoft Edge (GPU 进程)', 'browser', 9124, 'YG', '运行中', 0.4, 96.7, 14, 388, 'msedge.exe', 7312],
+    ['Google Chrome', 'browser', 11280, 'YG', '运行中', 2.2, 302.1, 38, 1526, 'chrome.exe'],
+    ['Google Chrome (渲染器)', 'browser', 18732, 'YG', '运行中', 0.6, 121.4, 17, 548, 'chrome.exe', 11280],
+    ['Google Chrome (GPU 进程)', 'browser', 15644, 'YG', '运行中', 0.3, 77.8, 12, 342, 'chrome.exe', 11280],
+    ['微信', 'chat', 6432, 'YG', '运行中', 1.5, 246.8, 28, 892, 'WeChat.exe'],
+    ['微信 (小程序)', 'chat', 14208, 'YG', '运行中', 0.2, 62.4, 10, 276, '小程序容器', 6432],
+    ['Visual Studio Code', 'app', 9988, 'YG', '运行中', 1.1, 418.3, 36, 1446, 'Code.exe'],
+    ['Windows 终端', 'terminal', 7480, 'YG', '运行中', 0.1, 24.6, 8, 264, 'WindowsTerminal.exe'],
+    ['搜索', 'search', 3564, 'YG', '运行中', 0.1, 48.7, 14, 392, 'SearchHost.exe'],
+    ['搜索索引器', 'search', 4288, '系统', '运行中', 0.3, 72.1, 22, 644, 'SearchIndexer.exe'],
+    ['Antimalware Service Executable', 'shield', 3940, '系统', '运行中', 0.9, 184.2, 24, 856, 'MsMpEng.exe · Microsoft Defender'],
+    ['安全中心服务', 'shield', 4420, '系统', '运行中', 0.1, 32.1, 9, 286, 'SecurityHealthService.exe'],
+    ['设置', 'app', 10420, 'YG', '已挂起', 0, 58.3, 14, 512, 'SystemSettings.exe'],
+    ['开始', 'app', 812, 'YG', '运行中', 0.1, 41.2, 12, 362, 'StartMenuExperienceHost.exe'],
+    ['小组件', 'app', 3568, 'YG', '已挂起', 0, 64.2, 16, 498, 'Widgets.exe'],
+    ['Microsoft OneDrive', 'app', 10732, 'YG', '运行中', 0.4, 96.5, 22, 614, 'OneDrive.exe'],
+    ['Application Frame Host', 'app', 9200, 'YG', '运行中', 0, 32.6, 8, 254, 'ApplicationFrameHost.exe'],
+    ['文本输入应用程序', 'app', 5856, 'YG', '运行中', 0, 12.4, 6, 182, 'TextInputHost.exe'],
+    ['网易云音乐', 'music', 16160, 'YG', '未响应', 0, 132.5, 26, 692, 'cloudmusic.exe'],
+    ['Steam', 'game', 12372, 'YG', '运行中', 0.4, 178.3, 34, 884, 'Steam Client Bootstrapper'],
+    ['Windows 推送通知系统服务', 'service', 2384, '系统', '运行中', 0.1, 15.2, 14, 322, 'WpnService'],
+    ['系统设置同步', 'service', 2748, '系统', '运行中', 0.1, 19.6, 12, 344, '系统服务主机'],
+    ['后台任务主机', 'service', 3180, '系统', '运行中', 0.2, 26.4, 16, 402, 'backgroundTaskHost.exe'],
+    ['剪贴板历史', 'app', 6108, 'YG', '已挂起', 0, 22.7, 7, 208, '剪贴板历史记录'],
+    ['触摸键盘', 'app', 7220, 'YG', '运行中', 0, 33.1, 9, 274, 'TabTip.exe'],
+    ['QQ', 'chat', 13504, 'YG', '运行中', 0.5, 288.4, 32, 942, 'QQ.exe']
+  ];
+
+  const makeProc = ([name, kind, pid, user, status, baseCpu, baseMem, threads, handles, description, parentPid = null]) => ({
+    name, kind, pid, user, status, baseCpu, baseMem,
+    cpu: baseCpu, mem: baseMem, threads, handles, description, parentPid
+  });
+
+  // 应用历史记录（演示数据）：time 为过去 24 小时累计 CPU 秒数
+  const HISTORY_SEED = [
+    { name: 'Microsoft Edge', kind: 'browser', time: 412, mem: 312.4, seed: 7 },
+    { name: 'Google Chrome', kind: 'browser', time: 286, mem: 248.6, seed: 11 },
+    { name: 'Visual Studio Code', kind: 'app', time: 364, mem: 356.2, seed: 3 },
+    { name: '微信', kind: 'chat', time: 198, mem: 214.8, seed: 5 },
+    { name: 'QQ', kind: 'chat', time: 96, mem: 226.5, seed: 9 },
+    { name: '网易云音乐', kind: 'music', time: 84, mem: 118.4, seed: 13 },
+    { name: 'Windows 资源管理器', kind: 'folder', time: 72, mem: 96.3, seed: 17 },
+    { name: 'Steam', kind: 'game', time: 60, mem: 142.7, seed: 21 }
+  ];
+
+  // 启动应用（演示数据，可在页面上开关）
+  const STARTUP_SEED = [
+    { name: 'Microsoft Edge', kind: 'browser', publisher: 'Microsoft Corporation', impact: '中', enabled: true },
+    { name: '微信', kind: 'chat', publisher: 'Tencent', impact: '高', enabled: true },
+    { name: 'Microsoft OneDrive', kind: 'app', publisher: 'Microsoft Corporation', impact: '低', enabled: true },
+    { name: 'Windows 安全通知', kind: 'shield', publisher: 'Microsoft Corporation', impact: '低', enabled: true },
+    { name: 'Steam', kind: 'game', publisher: 'Valve Corporation', impact: '高', enabled: false },
+    { name: '网易云音乐', kind: 'music', publisher: '网易', impact: '中', enabled: false },
+    { name: 'QQ', kind: 'chat', publisher: 'Tencent', impact: '中', enabled: false },
+    { name: 'Windows 终端', kind: 'terminal', publisher: 'Microsoft Corporation', impact: '低', enabled: false }
+  ];
+
+  // 服务（演示数据）
+  const SERVICES_SEED = [
+    { name: 'Windows 音频', svc: 'Audiosrv', pid: 5612, running: true, start: '自动', desc: '管理基于 Windows 的程序的音频' },
+    { name: 'Windows 更新', svc: 'wuauserv', pid: 2084, running: true, start: '手动', desc: '启用 Windows 更新的检测、下载和安装' },
+    { name: 'Windows 搜索', svc: 'WSearch', pid: 4288, running: true, start: '自动（延迟启动）', desc: '为文件、电子邮件和其他内容提供内容索引' },
+    { name: '打印后台处理程序', svc: 'Spooler', pid: 2120, running: true, start: '自动', desc: '将打印作业加载到内存中以便稍后打印' },
+    { name: '任务计划程序', svc: 'Schedule', pid: 1464, running: true, start: '自动', desc: '允许在此计算机上配置和计划自动任务' },
+    { name: 'Windows 安全中心服务', svc: 'SecurityHealthService', pid: 4420, running: true, start: '自动', desc: 'Windows 安全中心服务' },
+    { name: 'Microsoft Defender 防病毒', svc: 'WinDefend', pid: 3940, running: true, start: '自动', desc: 'Microsoft Defender 防病毒服务' },
+    { name: 'Windows 推送通知系统服务', svc: 'WpnService', pid: 2384, running: true, start: '自动', desc: 'Windows 推送通知系统服务' },
+    { name: '蓝牙支持服务', svc: 'bthserv', pid: null, running: false, start: '手动', desc: '发现并联合远程蓝牙设备' },
+    { name: '远程桌面服务', svc: 'TermService', pid: null, running: false, start: '手动', desc: '允许多个用户以交互方式连接到此计算机' },
+    { name: '传真', svc: 'Fax', pid: null, running: false, start: '手动', desc: '使此计算机能够发送和接收传真' },
+    { name: 'Xbox Live 身份验证管理器', svc: 'XblAuthManager', pid: null, running: false, start: '手动', desc: '提供 Xbox Live 身份验证和授权' }
+  ];
+
+  const PAGE_TITLES = {
+    processes: '进程', perf: '性能', history: '应用历史记录',
+    startup: '启动应用', users: '用户', details: '详细信息', services: '服务'
+  };
+
+  // ============================================================
+  // 状态
+  // ============================================================
+  const TOTAL_GB = 16;
+  const TOTAL_MB = TOTAL_GB * 1024;
+  const KERNEL_MB = 1400; // 内核/驱动等未单列的占用（演示用）
+
+  const state = {
+    processes: [],
+    selectedPid: null,
+    procSort: { key: 'cpu', dir: 'desc' },
+    detailSort: { key: 'cpu', dir: 'desc' },
+    filter: '',
+    detailed: true,
+    alwaysOnTop: false,
+    activePage: 'processes',
+    startup: STARTUP_SEED.map((s) => ({ ...s })),
+    minimized: false,
+    maximized: false,
+    quit: false,
+    power: null,
+    systemCpu: 0,
+    cpuHist: [],
+    memHist: [],
+    uptimeSec: 2 * 86400 + 6 * 3600 + 12 * 60 + 20,
+    lastRefresh: null,
+    filteredCount: 0
+  };
+
+  const els = {
+    window: $('#window'),
+    pinChip: $('#pin-chip'),
+    filter: $('#filter'),
+    filterClear: $('#filter-clear'),
+    searchWrap: $('#search-wrap'),
+    btnRefresh: $('#btn-refresh'),
+    btnMin: $('#btn-min'),
+    btnMax: $('#btn-max'),
+    btnClose: $('#btn-close'),
+    tableWrap: $('#table-wrap'),
+    ptable: $('#ptable'),
+    detailTable: $('#detail-table'),
+    viewProcesses: $('#view-processes'),
+    viewPerf: $('#view-perf'),
+    pageTitle: $('#page-title'),
+    pageSub: $('#page-sub'),
+    btnNewTask: $('#btn-new-task'),
+    historyTable: $('#history-table'),
+    startupTable: $('#startup-table'),
+    usersTable: $('#users-table'),
+    usersSummary: $('#users-summary'),
+    servicesTable: $('#services-table'),
+    ctxMenu: $('#ctx-menu'),
+    toast: $('#toast'),
+    toastText: $('#toast-text'),
+    toastIc: $('#toast-ic'),
+    restorePill: $('#restore-pill'),
+    quitScreen: $('#quit-screen'),
+    powerScreen: $('#power-screen'),
+    powerIcon: $('#power-icon'),
+    powerTitle: $('#power-title'),
+    powerText: $('#power-text'),
+    btnPowerRestart: $('#btn-power-restart'),
+    cpuChart: $('#cpu-chart'),
+    memChart: $('#mem-chart'),
+    // 汇总
+    sumProc: $('#sum-proc'), sumProcSub: $('#sum-proc-sub'),
+    sumCpu: $('#sum-cpu'), sumMem: $('#sum-mem'), sumMemSub: $('#sum-mem-sub'),
+    // 状态栏
+    sbProcs: $('#sb-procs'), sbCpu: $('#sb-cpu'), sbMem: $('#sb-mem'), sbTime: $('#sb-time'),
+    // 性能页
+    perfCpu: $('#perf-cpu'), perfMem: $('#perf-mem'), perfMemUsed: $('#perf-mem-used'),
+    pmProcs: $('#pm-procs'), pmThreads: $('#pm-threads'), pmHandles: $('#pm-handles'),
+    statUptime: $('#stat-uptime'), statProcs: $('#stat-procs'),
+    statThreads: $('#stat-threads'), statHandles: $('#stat-handles'),
+    statMemAvail: $('#stat-mem-avail'), statMemCommit: $('#stat-mem-commit'),
+    statMemPaged: $('#stat-mem-paged'), statMemNonpaged: $('#stat-mem-nonpaged')
+  };
+
+  // ============================================================
+  // 汇总
+  // ============================================================
+  function totals() {
+    let threads = 0, handles = 0, memMB = 0;
+    for (const p of state.processes) {
+      threads += p.threads;
+      handles += p.handles;
+      memMB += p.mem == null ? 0 : p.mem;
+    }
+    const usedMB = memMB + KERNEL_MB;
+    return {
+      threads, handles,
+      usedMB,
+      usedGB: usedMB / 1024,
+      memPct: clamp((usedMB / TOTAL_MB) * 100, 0, 100)
+    };
+  }
+
+  function getSelected() {
+    if (state.selectedPid == null) return null;
+    return state.processes.find((p) => p.pid === state.selectedPid) || null;
+  }
+
+  // ============================================================
+  // 渲染：进程表格（"进程" 与 "详细信息" 两页共用同一份数据）
+  // 虚拟化在真实实现中交由 CPUI 的 ui.table；原型里直接渲染 45 行
+  // ============================================================
+  const COLUMNS = [
+    { key: 'name', label: '名称' },
+    { key: 'status', label: '状态', width: '96px' },
+    { key: 'pid', label: 'PID', width: '72px', num: true },
+    { key: 'cpu', label: 'CPU', width: '78px', num: true },
+    { key: 'mem', label: '内存', width: '104px', num: true },
+    { key: 'threads', label: '线程', width: '68px', num: true, detail: true },
+    { key: 'user', label: '用户', width: '118px' }
+  ];
+
+  // 详细信息页：平铺全部字段，名称不带副标题，描述单独成列
+  const DETAIL_COLUMNS = [
+    { key: 'name', label: '名称' },
+    { key: 'status', label: '状态', width: '88px' },
+    { key: 'pid', label: 'PID', width: '68px', num: true },
+    { key: 'user', label: '用户名', width: '100px' },
+    { key: 'cpu', label: 'CPU', width: '72px', num: true },
+    { key: 'mem', label: '内存', width: '100px', num: true },
+    { key: 'description', label: '描述', width: '190px' }
+  ];
+
+  function visibleColumns() {
+    return state.detailed ? COLUMNS : COLUMNS.filter((c) => !c.detail);
+  }
+
+  function statusClass(status) {
+    if (status === '运行中') return 'run';
+    if (status === '已挂起') return 'susp';
+    return 'hang';
+  }
+
+  function cellHtml(p, key, withDesc) {
+    switch (key) {
+      case 'name': {
+        const desc = withDesc ? `<span class="desc">${esc(p.description)}</span>` : '';
+        return `<td><div class="name-cell"><span class="picon k-${esc(p.kind)}">${ICON[p.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(p.name)}</span>${desc}</span></div></td>`;
+      }
+      case 'status':
+        return `<td><span class="st"><i class="${statusClass(p.status)}"></i>${esc(p.status)}</span></td>`;
+      case 'pid':
+        return `<td class="num">${p.pid}</td>`;
+      case 'cpu':
+        return `<td class="num${p.cpu >= 10 ? ' hot' : ''}">${p.cpu.toFixed(1)}%</td>`;
+      case 'mem':
+        return `<td class="num">${p.mem == null ? '<span class="dash">—</span>' : p.mem.toLocaleString('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' MB'}</td>`;
+      case 'threads':
+        return `<td class="num">${p.threads}</td>`;
+      case 'user':
+        return `<td class="cell-user" title="${esc(p.user)}">${esc(p.user)}</td>`;
+      case 'description':
+        return `<td class="cell-desc" title="${esc(p.description)}">${esc(p.description)}</td>`;
+      default:
+        return '<td></td>';
+    }
+  }
+
+  const STATUS_ORDER = { '运行中': 0, '已挂起': 1, '未响应': 2 };
+
+  function filteredProcesses() {
+    const q = state.filter.trim().toLowerCase();
+    if (!q) return state.processes.slice();
+    return state.processes.filter((p) =>
+      p.name.toLowerCase().includes(q) ||
+      String(p.pid).includes(q) ||
+      p.user.toLowerCase().includes(q));
+  }
+
+  function sortProcessList(list, key, dir) {
+    const d = dir === 'asc' ? 1 : -1;
+    const val = (p) => {
+      switch (key) {
+        case 'name': return p.name;
+        case 'status': return STATUS_ORDER[p.status] ?? 9;
+        case 'user': return p.user;
+        case 'mem': return p.mem ?? -1;
+        case 'description': return p.description || '';
+        default: return p[key] ?? 0;
+      }
+    };
+    return list.slice().sort((a, b) => {
+      const av = val(a), bv = val(b);
+      let c;
+      if (typeof av === 'string' || typeof bv === 'string') {
+        c = String(av).localeCompare(String(bv), 'zh-CN', { numeric: true });
+      } else {
+        c = av - bv;
+      }
+      return c * d || a.pid - b.pid;
+    });
+  }
+
+  function renderProcTable(table, kind) {
+    const cols = kind === 'details' ? DETAIL_COLUMNS : visibleColumns();
+    const sortState = kind === 'details' ? state.detailSort : state.procSort;
+    const hasKey = cols.some((c) => c.key === sortState.key);
+    const effKey = hasKey ? sortState.key : 'cpu';
+    const effDir = hasKey ? sortState.dir : 'desc';
+    const list = sortProcessList(filteredProcesses(), effKey, effDir);
+
+    const colgroup = cols.map((c) => `<col${c.width ? ` style="width:${c.width}"` : ''}>`).join('');
+    const thead = cols.map((c) => {
+      const sorted = effKey === c.key;
+      const arrow = sorted ? (effDir === 'asc' ? '▲' : '▼') : '';
+      const aria = sorted ? (effDir === 'asc' ? 'ascending' : 'descending') : 'none';
+      return `<th data-key="${c.key}" class="${c.num ? 'num ' : ''}${sorted ? 'sorted' : ''}" aria-sort="${aria}">${esc(c.label)}<span class="sort-ind">${arrow}</span></th>`;
+    }).join('');
+
+    let body;
+    if (!list.length) {
+      body = `<tr class="empty"><td colspan="${cols.length}">没有匹配“${esc(state.filter.trim())}”的进程</td></tr>`;
+    } else {
+      body = list.map((p) => {
+        const sel = p.pid === state.selectedPid;
+        const withDesc = kind !== 'details' && state.detailed;
+        return `<tr data-pid="${p.pid}" class="${sel ? 'selected' : ''}" aria-selected="${sel}">${cols.map((c) => cellHtml(p, c.key, withDesc)).join('')}</tr>`;
+      }).join('');
+    }
+    table.innerHTML = `<colgroup>${colgroup}</colgroup><thead><tr>${thead}</tr></thead><tbody>${body}</tbody>`;
+  }
+
+  function renderProcTables() {
+    renderProcTable(els.ptable, 'processes');
+    renderProcTable(els.detailTable, 'details');
+  }
+
+  // ============================================================
+  // 渲染：概览 / 状态栏 / 性能
+  // ============================================================
+  function renderSummary() {
+    const t = totals();
+    els.sumProc.textContent = String(state.processes.length);
+    els.sumProcSub.textContent = state.filter.trim() ? `显示 ${state.filteredCount} 项` : '所有进程';
+    els.sumCpu.textContent = String(Math.round(state.systemCpu));
+    els.sumMem.textContent = t.memPct.toFixed(0);
+    els.sumMemSub.textContent = `${t.usedGB.toFixed(1)} / ${TOTAL_GB.toFixed(1)} GB`;
+  }
+
+  function renderStatus() {
+    const t = totals();
+    els.sbProcs.textContent = state.filter.trim()
+      ? `${state.filteredCount} / ${state.processes.length}`
+      : String(state.processes.length);
+    els.sbCpu.textContent = `${Math.round(state.systemCpu)}%`;
+    els.sbMem.textContent = `${t.memPct.toFixed(0)}% · ${t.usedGB.toFixed(1)} GB`;
+    els.sbTime.textContent = state.lastRefresh ? fmtClock(state.lastRefresh) : '--:--:--';
+  }
+
+  function renderPerf() {
+    const t = totals();
+    els.perfCpu.textContent = String(Math.round(state.systemCpu));
+    els.perfMem.textContent = t.memPct.toFixed(0);
+    els.perfMemUsed.textContent = t.usedGB.toFixed(1);
+    els.pmProcs.textContent = String(state.processes.length);
+    els.pmThreads.textContent = fmtNum(t.threads);
+    els.pmHandles.textContent = fmtNum(t.handles);
+    els.statUptime.textContent = fmtUptime(state.uptimeSec);
+    els.statProcs.textContent = String(state.processes.length);
+    els.statThreads.textContent = fmtNum(t.threads);
+    els.statHandles.textContent = fmtNum(t.handles);
+    els.statMemAvail.textContent = `${(TOTAL_GB - t.usedGB).toFixed(1)} GB`;
+    els.statMemCommit.textContent = `${(t.usedGB * 0.86 + 2.1).toFixed(1)} / 20.0 GB`;
+    els.statMemPaged.textContent = `${Math.round(414 + Math.sin(state.uptimeSec / 7) * 6)} MB`;
+    els.statMemNonpaged.textContent = `${Math.round(158 + Math.cos(state.uptimeSec / 5) * 4)} MB`;
+  }
+
+  // ============================================================
+  // 渲染：应用历史记录 / 启动应用 / 用户 / 服务
+  // ============================================================
+  function renderHistory() {
+    const rows = HISTORY_SEED.map((h) => {
+      const bars = Array.from({ length: 24 }, (_, i) => {
+        const v = Math.abs(Math.sin((i + 1) * (h.seed + 1) * 1.37) * Math.cos((i + 2) * 0.61 + h.seed)) * 88 + 6;
+        const hgt = Math.round(v);
+        return `<i style="height:${hgt}%;opacity:${(0.3 + hgt / 140).toFixed(2)}"></i>`;
+      }).join('');
+      return `<tr>
+        <td><div class="name-cell"><span class="picon k-${h.kind}">${ICON[h.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(h.name)}</span></span></div></td>
+        <td class="num">${fmtCpuTime(h.time)}</td>
+        <td class="num">${h.mem.toFixed(1)} MB</td>
+        <td><span class="hist-bars" title="过去 24 小时每小时的 CPU 使用率">${bars}</span></td>
+      </tr>`;
+    }).join('');
+    els.historyTable.innerHTML = `<colgroup><col><col style="width:120px"><col style="width:120px"><col style="width:180px"></colgroup>
+      <thead><tr><th>应用</th><th class="num">CPU 时间</th><th class="num">平均内存</th><th>过去 24 小时 CPU 使用率</th></tr></thead>
+      <tbody>${rows}</tbody>`;
+  }
+
+  function renderStartup() {
+    const rows = state.startup.map((s, i) => {
+      const cls = s.impact === '高' ? 'high' : s.impact === '中' ? 'mid' : 'low';
+      return `<tr>
+        <td><div class="name-cell"><span class="picon k-${s.kind}">${ICON[s.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(s.name)}</span></span></div></td>
+        <td class="cell-desc">${esc(s.publisher)}</td>
+        <td><span class="impact ${cls}"><i></i>${esc(s.impact)}</span></td>
+        <td><div class="switch-cell"><button class="switch" type="button" role="switch" aria-checked="${s.enabled ? 'true' : 'false'}" aria-label="${esc(s.name)} 开机启动" data-startup="${i}"></button><span>${s.enabled ? '已启用' : '已禁用'}</span></div></td>
+      </tr>`;
+    }).join('');
+    els.startupTable.innerHTML = `<colgroup><col><col style="width:190px"><col style="width:100px"><col style="width:130px"></colgroup>
+      <thead><tr><th>名称</th><th>发行者</th><th>启动影响</th><th>状态</th></tr></thead>
+      <tbody>${rows}</tbody>`;
+  }
+
+  function renderUsers() {
+    const yg = { cpu: 0, mem: 0, count: 0 };
+    const sys = { cpu: 0, mem: 0, count: 0 };
+    for (const p of state.processes) {
+      const acc = p.user === '系统' ? sys : yg;
+      acc.cpu += p.cpu;
+      acc.mem += p.mem == null ? 0 : p.mem;
+      acc.count += 1;
+    }
+    els.usersSummary.innerHTML = `
+      <div class="card"><span class="card-icon ci4">${ICON.users}</span><div class="card-body"><div class="card-label">当前用户</div><div class="card-value" style="font-size:15px">YG</div><div class="card-sub">管理员 · 会话 1</div></div></div>
+      <div class="card"><span class="card-icon ci2">${ICON.cpu}</span><div class="card-body"><div class="card-label">用户进程</div><div class="card-value">${yg.count}</div><div class="card-sub">CPU ${yg.cpu.toFixed(1)}% · ${fmtMemMB(yg.mem)}</div></div></div>
+      <div class="card"><span class="card-icon ci1">${ICON.layers}</span><div class="card-body"><div class="card-label">系统进程</div><div class="card-value">${sys.count}</div><div class="card-sub">CPU ${sys.cpu.toFixed(1)}% · ${fmtMemMB(sys.mem)}</div></div></div>`;
+
+    const users = [
+      { sub: '当前会话', cls: '', name: 'YG', status: '活动', session: 1, acc: yg },
+      { sub: '系统账户', cls: 'sys', name: 'SYSTEM', status: '活动', session: 0, acc: sys }
+    ];
+    const rows = users.map((u) => `<tr>
+      <td><div class="user-cell"><span class="avatar ${u.cls}">${u.name.slice(0, 1)}</span><span class="pname"><span class="nm">${u.name}</span><span class="desc">${u.sub}</span></span></div></td>
+      <td><span class="st"><i class="${u.status === '活动' ? 'run' : 'susp'}"></i>${u.status}</span></td>
+      <td class="num">${u.acc.cpu.toFixed(1)}%</td>
+      <td class="num">${fmtMemMB(u.acc.mem)}</td>
+      <td class="num">${u.acc.count}</td>
+      <td class="num">${u.session}</td>
+    </tr>`).join('');
+    els.usersTable.innerHTML = `<colgroup><col><col style="width:100px"><col style="width:90px"><col style="width:100px"><col style="width:80px"><col style="width:70px"></colgroup>
+      <thead><tr><th>用户</th><th>状态</th><th class="num">CPU</th><th class="num">内存</th><th class="num">进程</th><th class="num">会话</th></tr></thead>
+      <tbody>${rows}</tbody>`;
+  }
+
+  function renderServices() {
+    const rows = SERVICES_SEED.map((s) => `<tr>
+      <td><div class="name-cell"><span class="picon k-service">${ICON.service}</span><span class="pname"><span class="nm">${esc(s.name)}</span><span class="desc">${esc(s.desc)}</span></span></div></td>
+      <td class="cell-desc">${esc(s.svc)}</td>
+      <td class="num">${s.pid == null ? '<span class="dash">—</span>' : s.pid}</td>
+      <td><span class="st"><i class="${s.running ? 'run' : 'susp'}"></i>${s.running ? '正在运行' : '已停止'}</span></td>
+      <td class="cell-desc">${esc(s.start)}</td>
+    </tr>`).join('');
+    els.servicesTable.innerHTML = `<colgroup><col><col style="width:150px"><col style="width:70px"><col style="width:100px"><col style="width:130px"></colgroup>
+      <thead><tr><th>名称</th><th>服务名</th><th class="num">PID</th><th>状态</th><th>启动类型</th></tr></thead>
+      <tbody>${rows}</tbody>`;
+  }
+
+  function renderActiveAux() {
+    switch (state.activePage) {
+      case 'history': renderHistory(); break;
+      case 'startup': renderStartup(); break;
+      case 'users': renderUsers(); break;
+      case 'services': renderServices(); break;
+    }
+  }
+
+  function pageSubtitle(page) {
+    switch (page) {
+      case 'processes':
+        return state.filter.trim()
+          ? `筛选出 ${state.filteredCount} 项 · 每 1 秒刷新`
+          : `${state.processes.length} 个进程 · 每 1 秒刷新`;
+      case 'perf': return '实时系统性能 · 每 1 秒刷新';
+      case 'history': return '过去 24 小时的应用资源使用情况';
+      case 'startup': {
+        const on = state.startup.filter((s) => s.enabled).length;
+        return `已启用 ${on} 项，共 ${state.startup.length} 项`;
+      }
+      case 'users': return '当前登录用户与会话';
+      case 'details':
+        return state.filter.trim()
+          ? `筛选出 ${state.filteredCount} 项 · 详细信息`
+          : `${state.processes.length} 个进程 · 详细信息`;
+      case 'services': {
+        const run = SERVICES_SEED.filter((s) => s.running).length;
+        return `${run} 个服务正在运行，共 ${SERVICES_SEED.length} 个`;
+      }
+      default: return '';
+    }
+  }
+
+  // ============================================================
+  // 曲线绘制（Canvas，自行绘制，无图表库）
+  // ============================================================
+  function withAlpha(color, a) {
+    const c = String(color).trim();
+    if (c.startsWith('#')) {
+      let hex = c.slice(1);
+      if (hex.length === 3) hex = hex.split('').map((ch) => ch + ch).join('');
+      const num = parseInt(hex, 16);
+      return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${a})`;
+    }
+    const m = c.match(/rgba?\(([^)]+)\)/);
+    if (m) {
+      const p = m[1].split(',').map((s) => parseFloat(s));
+      return `rgba(${p[0]}, ${p[1]}, ${p[2]}, ${a})`;
+    }
+    return c;
+  }
+
+  function drawSeries(canvas, data, colorVar) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const cs = getComputedStyle(canvas);
+    const grid = cs.getPropertyValue('--grid').trim() || '#e5e7eb';
+    const color = cs.getPropertyValue(colorVar).trim() || '#2f6fed';
+    const muted = cs.getPropertyValue('--muted').trim() || '#7a8494';
+    const padTop = 10, padBottom = 6, padLeft = 34;
+    const innerH = Math.max(10, h - padTop - padBottom);
+    const baseY = padTop + innerH;
+    const x0 = padLeft;
+
+    // 取 60 个采样点，并按当前最大值自适应纵轴（20%–100%）
+    const n = 60;
+    const last = data.length ? data[data.length - 1] : 0;
+    const vals = [];
+    let dataMax = 0;
+    for (let i = 0; i < n; i++) {
+      const v = clamp(data[i] ?? last ?? 0, 0, 100);
+      vals.push(v);
+      if (v > dataMax) dataMax = v;
+    }
+    const yMax = clamp(Math.ceil((Math.max(dataMax, 4) * 1.12) / 10) * 10, 20, 100);
+
+    // 网格与纵轴刻度
+    ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = muted;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = grid;
+    [0.25, 0.5, 0.75].forEach((f) => {
+      const y = Math.round(padTop + innerH * (1 - f)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(w, y); ctx.stroke();
+    });
+    ctx.beginPath(); ctx.moveTo(x0, Math.round(baseY) + 0.5); ctx.lineTo(w, Math.round(baseY) + 0.5); ctx.stroke();
+    ctx.textAlign = 'right';
+    ctx.fillText(`${yMax}%`, x0 - 7, padTop + 1);
+    ctx.fillText('0%', x0 - 7, baseY - 1);
+
+    const pts = vals.map((v, i) => [
+      x0 + (i / (n - 1)) * (w - x0),
+      padTop + innerH * (1 - v / yMax)
+    ]);
+
+    const grad = ctx.createLinearGradient(0, padTop, 0, baseY);
+    grad.addColorStop(0, withAlpha(color, 0.24));
+    grad.addColorStop(1, withAlpha(color, 0));
+    ctx.beginPath();
+    ctx.moveTo(x0, baseY);
+    pts.forEach(([x, y]) => ctx.lineTo(x, y));
+    ctx.lineTo(w, baseY);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    const [lx, ly] = pts[pts.length - 1];
+    const dx = Math.min(lx, w - 4);
+    ctx.beginPath(); ctx.arc(dx, ly, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(color, 0.18); ctx.fill();
+    ctx.beginPath(); ctx.arc(dx, ly, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+  }
+
+  function drawCharts() {
+    if (state.activePage !== 'perf' || state.minimized) return;
+    drawSeries(els.cpuChart, state.cpuHist, '--chart-cpu');
+    drawSeries(els.memChart, state.memHist, '--chart-mem');
+  }
+
+  function renderAll() {
+    state.filteredCount = filteredProcesses().length;
+    renderSummary();
+    renderProcTables();
+    renderStatus();
+    renderPerf();
+    renderActiveAux();
+    els.pageSub.textContent = pageSubtitle(state.activePage);
+    drawCharts();
+  }
+
+  // ============================================================
+  // 采样（演示：每秒抖动一次；真实实现中这里是 Win32 采样线程）
+  // ============================================================
+  function sample(manual) {
+    if (state.minimized || state.quit || state.power) return;
+
+    let cpuSum = 0;
+    for (const p of state.processes) {
+      if (p.status === '运行中' && p.baseCpu > 0) {
+        p.cpu = clamp(Math.round(p.baseCpu * (0.55 + Math.random() * 0.9) * 10) / 10, 0.1, 99);
+      } else {
+        p.cpu = 0;
+      }
+      if (p.baseMem != null) {
+        p.mem = Math.round(p.baseMem * (0.985 + Math.random() * 0.03) * 10) / 10;
+      } else {
+        p.mem = null;
+      }
+      cpuSum += p.cpu;
+    }
+    state.systemCpu = clamp(Math.round((cpuSum + 0.3) * 10) / 10, 0, 100);
+
+    const t = totals();
+    if (!manual) state.uptimeSec += 1;
+
+    const prevC = state.cpuHist.length ? state.cpuHist[state.cpuHist.length - 1] : state.systemCpu;
+    const prevM = state.memHist.length ? state.memHist[state.memHist.length - 1] : t.memPct;
+    state.cpuHist.push(clamp(prevC * 0.55 + state.systemCpu * 0.45, 0, 100));
+    state.memHist.push(clamp(prevM * 0.6 + t.memPct * 0.4, 0, 100));
+    if (state.cpuHist.length > 60) state.cpuHist.shift();
+    if (state.memHist.length > 60) state.memHist.shift();
+
+    state.lastRefresh = new Date();
+    renderAll();
+    if (manual) toast('已刷新');
+  }
+
+  // ============================================================
+  // 提示条
+  // ============================================================
+  let toastTimer = 0;
+  function toast(msg) {
+    els.toastText.textContent = msg;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => els.toast.classList.remove('show'), 2200);
+  }
+
+  // ============================================================
+  // 菜单
+  // ============================================================
+  function closeMenus() {
+    $$('.menu.open').forEach((m) => {
+      m.classList.remove('open');
+      const trig = m.querySelector('.menu-trigger');
+      if (trig) trig.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function openMenu(menu) {
+    closeMenus();
+    menu.classList.add('open');
+    const trig = menu.querySelector('.menu-trigger');
+    if (trig) trig.setAttribute('aria-expanded', 'true');
+    syncMenuState();
+  }
+
+  function syncMenuState() {
+    const has = !!getSelected();
+    $$('#menubar [data-action="switch"], #menubar [data-action="kill"], #menubar [data-action="kill-tree"]')
+      .forEach((b) => { b.disabled = !has; });
+  }
+
+  function updateMenuChecks() {
+    const set = (action, on) => {
+      const b = $(`#menubar [data-action="${action}"]`);
+      if (!b) return;
+      b.classList.toggle('checked', !!on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+    };
+    set('toggle-top', state.alwaysOnTop);
+    set('view-compact', !state.detailed);
+    set('view-detailed', state.detailed);
+  }
+
+  // ============================================================
+  // 对话框
+  // ============================================================
+  let dialogState = null;
+
+  function closeDialog() {
+    if (dialogState) dialogState.close();
+  }
+
+  function showDialog({ title, body, actions = [], width, onMount }) {
+    closeDialog();
+    const prevFocus = document.activeElement;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'dlg-overlay';
+
+    const box = document.createElement('div');
+    box.className = 'dlg';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', title);
+    if (width) box.style.width = width;
+
+    const head = document.createElement('div');
+    head.className = 'dlg-head';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'dlg-title';
+    titleEl.textContent = title;
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'dlg-x';
+    xBtn.setAttribute('aria-label', '关闭');
+    xBtn.innerHTML = ICON.x;
+    head.append(titleEl, xBtn);
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'dlg-body';
+    if (body instanceof Node) bodyEl.appendChild(body);
+    else bodyEl.textContent = body == null ? '' : String(body);
+
+    const foot = document.createElement('div');
+    foot.className = 'dlg-foot';
+    box.append(head, bodyEl, foot);
+    overlay.appendChild(box);
+    els.window.appendChild(overlay);
+
+    let closed = false;
+    let focusTarget = null;
+
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (dialogState && dialogState.overlay === overlay) dialogState = null;
+      overlay.remove();
+      if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+        try { prevFocus.focus(); } catch (_) { /* 忽略 */ }
+      }
+    };
+
+    xBtn.addEventListener('click', close);
+    overlay.addEventListener('pointerdown', (e) => { if (e.target === overlay) close(); });
+
+    const list = actions.length ? actions : [{ label: '确定', kind: 'primary', focus: true }];
+    for (const a of list) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn' + (a.kind ? ' ' + a.kind : '');
+      btn.textContent = a.label;
+      if (a.id) btn.dataset.btn = a.id;
+      if (a.focus) focusTarget = btn;
+      btn.addEventListener('click', () => {
+        const r = a.onClick ? a.onClick(close) : undefined;
+        if (r !== false) close();
+      });
+      foot.appendChild(btn);
+    }
+
+    dialogState = { overlay, close };
+    if (onMount) onMount({ box, bodyEl, foot, close });
+
+    requestAnimationFrame(() => {
+      if (closed) return;
+      const auto = box.querySelector('[data-autofocus]');
+      const target = auto || focusTarget || foot.querySelector('.btn') || xBtn;
+      if (target && document.contains(target) && typeof target.focus === 'function') {
+        try { target.focus(); } catch (_) { /* 忽略 */ }
+      }
+    });
+
+    return { box, bodyEl, foot, close };
+  }
+
+  function textBlock(text) {
+    const d = document.createElement('div');
+    d.className = 'dlg-text';
+    d.textContent = text;
+    return d;
+  }
+
+  // ============================================================
+  // 选择 / 排序 / 右键菜单
+  // ============================================================
+  function selectProcess(pid) {
+    if (state.selectedPid === pid) return;
+    state.selectedPid = pid;
+    $$('#ptable tbody tr[data-pid], #detail-table tbody tr[data-pid]').forEach((tr) => {
+      const on = Number(tr.dataset.pid) === pid;
+      tr.classList.toggle('selected', on);
+      tr.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    syncMenuState();
+  }
+
+  function setSort(kind, key) {
+    const sortState = kind === 'details' ? state.detailSort : state.procSort;
+    const ascFirst = new Set(['name', 'status', 'pid', 'user', 'threads', 'description']);
+    if (sortState.key === key) {
+      sortState.dir = sortState.dir === 'asc' ? 'desc' : 'asc';
+    } else {
+      sortState.key = key;
+      sortState.dir = ascFirst.has(key) ? 'asc' : 'desc';
+    }
+    renderProcTables();
+  }
+
+  function showContextMenu(x, y) {
+    hideContextMenu();
+    if (!getSelected()) return;
+    const menu = els.ctxMenu;
+    menu.innerHTML = `
+      <button class="mi" type="button" role="menuitem" data-action="switch"><span class="mi-check"></span><span class="mi-label">切换到此进程</span></button>
+      <div class="menu-sep" role="separator"></div>
+      <button class="mi" type="button" role="menuitem" data-action="kill"><span class="mi-check"></span><span class="mi-label">结束任务</span></button>
+      <button class="mi danger" type="button" role="menuitem" data-action="kill-tree"><span class="mi-check"></span><span class="mi-label">结束进程树</span></button>`;
+    menu.hidden = false;
+    const r = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - r.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - r.height - 8))}px`;
+  }
+
+  function hideContextMenu() {
+    els.ctxMenu.hidden = true;
+  }
+
+  // ============================================================
+  // 进程操作
+  // ============================================================
+  function isProtected(p) {
+    const protectedPids = new Set([0, 4, 760, 1120, 1236, 1712]); // 系统中断/系统/关键服务
+    return protectedPids.has(p.pid) || p.kind === 'shield';
+  }
+
+  function descendantsOf(pid) {
+    const out = [];
+    const queue = [pid];
+    const seen = new Set(queue);
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const p of state.processes) {
+        if (p.parentPid === cur && !seen.has(p.pid)) {
+          seen.add(p.pid);
+          out.push(p);
+          queue.push(p.pid);
+        }
+      }
+    }
+    return out;
+  }
+
+  function switchToSelected() {
+    const p = getSelected();
+    if (!p) return;
+    if (p.status === '已挂起') toast(`“${p.name}” 已挂起，已发送切换请求`);
+    else toast(`已切换到 “${p.name}”`);
+  }
+
+  function killSelected(tree) {
+    const p = getSelected();
+    if (!p) return;
+
+    if (isProtected(p)) {
+      showDialog({
+        title: '无法结束进程',
+        body: textBlock(`“${p.name}” (PID ${p.pid}) 是受保护的系统进程，当前权限不足或该进程受系统保护。`),
+        actions: [{ label: '知道了', kind: 'primary', focus: true }]
+      });
+      return;
+    }
+
+    const kids = tree ? descendantsOf(p.pid) : [];
+    const count = 1 + kids.length;
+
+    showDialog({
+      title: tree ? '结束进程树' : '结束任务',
+      body: textBlock(tree
+        ? `确定要结束 “${p.name}” (PID ${p.pid}) 及其 ${kids.length} 个子进程吗？未保存的数据可能会丢失。`
+        : `确定要结束 “${p.name}” (PID ${p.pid}) 吗？未保存的数据可能会丢失。`),
+      actions: [
+        { label: '取消', focus: true },
+        {
+          label: tree ? '结束进程树' : '结束进程',
+          kind: 'danger',
+          onClick: () => {
+            const ids = new Set([p.pid, ...kids.map((k) => k.pid)]);
+            state.processes = state.processes.filter((q) => !ids.has(q.pid));
+            if (ids.has(state.selectedPid)) state.selectedPid = null;
+            hideContextMenu();
+            syncMenuState();
+            renderAll();
+            toast(count > 1 ? `已结束 ${count} 个进程` : `已结束 “${p.name}” (PID ${p.pid})`);
+          }
+        }
+      ]
+    });
+  }
+
+  function createTask(raw, elevated) {
+    let base = raw.replace(/^"|"$/g, '').split(/[\\/]/).pop() || raw;
+    let name = base.replace(/\.(exe|com|bat|cmd)$/i, '') || raw;
+    if (name.length > 40) name = name.slice(0, 37) + '…';
+
+    let pid;
+    do { pid = 1000 + Math.floor(Math.random() * 30000); } while (state.processes.some((p) => p.pid === pid));
+
+    const p = {
+      name, kind: 'app', pid, user: 'YG', status: '运行中',
+      baseCpu: 0.4, cpu: 0.4, baseMem: 46.8, mem: 46.8,
+      threads: 9, handles: 312,
+      description: elevated ? '由“新建任务”启动 · 管理员' : '由“新建任务”启动',
+      parentPid: null
+    };
+    state.processes.push(p);
+    state.selectedPid = pid;
+
+    if (state.filter) {
+      state.filter = '';
+      els.filter.value = '';
+      els.filterClear.hidden = true;
+    }
+    if (state.activePage !== 'processes') setPage('processes');
+
+    renderAll();
+    syncMenuState();
+    requestAnimationFrame(() => {
+      const row = $(`#ptable tbody tr[data-pid="${pid}"]`);
+      if (row) row.scrollIntoView({ block: 'nearest' });
+    });
+    toast(`已启动 “${name}”（${elevated ? '管理员权限' : '标准权限'}）`);
+  }
+
+  // ============================================================
+  // 对话框：新建任务 / 关于 / 退出 / 关机
+  // ============================================================
+  function openNewTask() {
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <div class="dlg-lead">Windows 将根据你输入的名称，为你打开相应的程序、文件夹、文档或 Internet 资源。</div>
+      <label class="field-label" for="task-input">打开：</label>
+      <input id="task-input" class="text-input" type="text" placeholder="例如：notepad.exe 或 C:\\Windows\\System32\\cmd.exe" autocomplete="off" spellcheck="false" data-autofocus>
+      <label class="check-row"><input type="checkbox" id="task-elevated"><span>以管理员权限创建此任务</span></label>`;
+
+    showDialog({
+      title: '新建任务',
+      body,
+      width: '440px',
+      actions: [
+        { label: '取消' },
+        {
+          label: '确定', kind: 'primary', id: 'ok',
+          onClick: () => {
+            const input = $('#task-input', body);
+            const raw = input.value.trim();
+            if (!raw) return false;
+            createTask(raw, $('#task-elevated', body).checked);
+          }
+        }
+      ],
+      onMount: ({ box }) => {
+        const input = $('#task-input', body);
+        const ok = box.querySelector('[data-btn="ok"]');
+        const sync = () => { ok.disabled = !input.value.trim(); };
+        input.addEventListener('input', sync);
+        sync();
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && input.value.trim()) {
+            e.preventDefault();
+            ok.click();
+          }
+        });
+      }
+    });
+  }
+
+  function openAbout() {
+    const body = document.createElement('div');
+    body.className = 'dlg-about';
+    body.innerHTML = `
+      <span class="app-mark about-mark" id="about-mark"></span>
+      <div class="about-name">任务管理器 <span class="badge-proto">原型</span></div>
+      <div class="about-ver">版本 0.1.0（演示原型）</div>
+      <div class="about-note">目标实现：Rust + CPUI，CPU 渲染，无 GPU 依赖。<br>本页面用于确定交互与视觉方向，进程与数值均为模拟数据。</div>`;
+    $('#about-mark', body).innerHTML = ICON.pulse;
+    showDialog({
+      title: '关于任务管理器',
+      body,
+      width: '380px',
+      actions: [{ label: '确定', kind: 'primary', focus: true }]
+    });
+  }
+
+  function doQuit() {
+    state.quit = true;
+    closeMenus();
+    hideContextMenu();
+    closeDialog();
+    els.window.hidden = true;
+    els.restorePill.hidden = true;
+    els.quitScreen.hidden = false;
+  }
+
+  function confirmQuit() {
+    showDialog({
+      title: '退出管理器',
+      body: textBlock('确定要退出任务管理器吗？'),
+      actions: [
+        { label: '取消', focus: true },
+        { label: '退出', kind: 'danger', onClick: doQuit }
+      ]
+    });
+  }
+
+  function runPower(kind) {
+    state.power = kind;
+    closeMenus();
+    hideContextMenu();
+    const isShutdown = kind === 'shutdown';
+
+    els.powerIcon.innerHTML = '<span class="spinner" aria-hidden="true"></span>';
+    els.powerTitle.textContent = isShutdown ? '正在关机…' : '正在注销…';
+    els.powerText.textContent = isShutdown ? '正在关闭后台服务，请稍候。' : '正在保存会话并退出当前用户，请稍候。';
+    els.btnPowerRestart.hidden = true;
+    els.powerScreen.hidden = false;
+
+    window.setTimeout(() => {
+      if (state.power !== kind) return;
+      els.powerIcon.innerHTML = isShutdown ? ICON.power : ICON.logout;
+      els.powerTitle.textContent = isShutdown ? '已关机' : '已注销';
+      els.powerText.textContent = '这是一个原型演示，系统本身没有被关闭或注销。';
+      els.btnPowerRestart.textContent = isShutdown ? '重新启动演示' : '重新登录演示';
+      els.btnPowerRestart.hidden = false;
+    }, 2200);
+  }
+
+  function confirmPower(kind) {
+    const isShutdown = kind === 'shutdown';
+    showDialog({
+      title: isShutdown ? '关机' : '注销',
+      body: textBlock(isShutdown
+        ? '确定要关闭计算机吗？未保存的工作可能会丢失。'
+        : '确定要注销当前用户吗？未保存的工作可能会丢失。'),
+      actions: [
+        { label: '取消', focus: true },
+        { label: isShutdown ? '关机' : '注销', kind: 'danger', onClick: () => runPower(kind) }
+      ]
+    });
+  }
+
+  // ============================================================
+  // 视图操作
+  // ============================================================
+  function setPage(page) {
+    if (!PAGE_TITLES[page]) return;
+    state.activePage = page;
+    $$('.side-item').forEach((b) => {
+      const on = b.dataset.page === page;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    const views = {
+      processes: els.viewProcesses, perf: els.viewPerf,
+      history: $('#view-history'), startup: $('#view-startup'),
+      users: $('#view-users'), details: $('#view-details'), services: $('#view-services')
+    };
+    for (const [k, el] of Object.entries(views)) el.classList.toggle('hidden', k !== page);
+    els.pageTitle.textContent = PAGE_TITLES[page];
+    const procPages = page === 'processes' || page === 'details';
+    els.searchWrap.hidden = !procPages;
+    els.btnNewTask.hidden = !procPages;
+    renderAll();
+    if (page === 'perf') requestAnimationFrame(() => { renderPerf(); drawCharts(); });
+  }
+
+  function setView(detailed) {
+    state.detailed = detailed;
+    els.tableWrap.classList.toggle('compact', !detailed);
+    updateMenuChecks();
+    renderAll();
+    toast(detailed ? '已切换到详细列表' : '已切换到小图标视图');
+  }
+
+  function toggleAlwaysOnTop() {
+    state.alwaysOnTop = !state.alwaysOnTop;
+    els.pinChip.hidden = !state.alwaysOnTop;
+    els.window.classList.toggle('pinned', state.alwaysOnTop);
+    updateMenuChecks();
+    toast(state.alwaysOnTop ? '窗口已置顶' : '已取消置顶');
+  }
+
+  function doRefresh() {
+    sample(true);
+    const b = els.btnRefresh;
+    b.classList.remove('spin');
+    void b.offsetWidth;
+    b.classList.add('spin');
+    window.setTimeout(() => b.classList.remove('spin'), 650);
+  }
+
+  function minimizeWindow() {
+    state.minimized = true;
+    closeMenus();
+    hideContextMenu();
+    els.window.hidden = true;
+    els.restorePill.hidden = false;
+  }
+
+  function restoreWindow() {
+    state.minimized = false;
+    els.restorePill.hidden = true;
+    els.window.hidden = false;
+    sample(true);
+    drawCharts();
+  }
+
+  function toggleMax() {
+    state.maximized = !state.maximized;
+    els.window.classList.toggle('maximized', state.maximized);
+    const ic = $('#ic-max');
+    ic.innerHTML = state.maximized ? ICON.restore : ICON.maximize;
+    els.btnMax.setAttribute('aria-label', state.maximized ? '还原' : '最大化');
+    els.btnMax.title = state.maximized ? '还原' : '最大化';
+    window.setTimeout(() => drawCharts(), 260);
+  }
+
+  // ============================================================
+  // 操作表
+  // ============================================================
+  const actions = {
+    'new-task': openNewTask,
+    'quit': confirmQuit,
+    'refresh': doRefresh,
+    'toggle-top': toggleAlwaysOnTop,
+    'view-compact': () => setView(false),
+    'view-detailed': () => setView(true),
+    'shutdown': () => confirmPower('shutdown'),
+    'logoff': () => confirmPower('logoff'),
+    'about': openAbout,
+    'switch': switchToSelected,
+    'kill': () => killSelected(false),
+    'kill-tree': () => killSelected(true)
+  };
+
+  // ============================================================
+  // 事件绑定
+  // ============================================================
+  function bindEvents() {
+    // 菜单栏
+    $$('.menu-trigger').forEach((trig) => {
+      const menu = trig.closest('.menu');
+      trig.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (menu.classList.contains('open')) closeMenus();
+        else openMenu(menu);
+      });
+      menu.addEventListener('mouseenter', () => {
+        if ($('.menu.open') && !menu.classList.contains('open')) openMenu(menu);
+      });
+    });
+
+    // 点击操作项（菜单栏与右键菜单共用 data-action）
+    document.addEventListener('click', (e) => {
+      const item = e.target.closest('[data-action]');
+      if (!item || item.disabled) return;
+      const action = item.dataset.action;
+      if (!(action in actions)) return;
+      closeMenus();
+      hideContextMenu();
+      actions[action]();
+    });
+
+    // 点击空白处关闭浮层
+    document.addEventListener('pointerdown', (e) => {
+      if (!e.target.closest('.menu')) closeMenus();
+      if (!e.target.closest('.ctx-menu')) hideContextMenu();
+    });
+
+    // 左侧导航
+    $$('.side-item').forEach((btn) => {
+      btn.addEventListener('click', () => setPage(btn.dataset.page));
+    });
+
+    // 搜索
+    els.filter.addEventListener('input', () => {
+      state.filter = els.filter.value;
+      els.filterClear.hidden = !state.filter;
+      renderAll();
+    });
+    els.filterClear.addEventListener('click', () => {
+      els.filter.value = '';
+      state.filter = '';
+      els.filterClear.hidden = true;
+      renderAll();
+      els.filter.focus();
+    });
+
+    // 刷新
+    els.btnRefresh.addEventListener('click', doRefresh);
+
+    // 进程表格点击/双击/右键（"进程" 与 "详细信息" 两页共用）
+    // 事件委托挂在表容器上，表头和行由 JS 重绘也不受影响
+    for (const [table, kind] of [[els.ptable, 'processes'], [els.detailTable, 'details']]) {
+      table.addEventListener('click', (e) => {
+        const th = e.target.closest('th[data-key]');
+        if (th) { setSort(kind, th.dataset.key); return; }
+        const tr = e.target.closest('tbody tr[data-pid]');
+        if (tr) selectProcess(Number(tr.dataset.pid));
+      });
+      table.addEventListener('dblclick', (e) => {
+        const tr = e.target.closest('tbody tr[data-pid]');
+        if (!tr) return;
+        selectProcess(Number(tr.dataset.pid));
+        switchToSelected();
+      });
+      table.addEventListener('contextmenu', (e) => {
+        const tr = e.target.closest('tbody tr[data-pid]');
+        if (!tr) return;
+        e.preventDefault();
+        selectProcess(Number(tr.dataset.pid));
+        showContextMenu(e.clientX, e.clientY);
+      });
+    }
+
+    // 启动项开关（行由 JS 重绘，事件委托挂在表上）
+    els.startupTable.addEventListener('click', (e) => {
+      const sw = e.target.closest('button.switch[data-startup]');
+      if (!sw) return;
+      const item = state.startup[Number(sw.dataset.startup)];
+      if (!item) return;
+      item.enabled = !item.enabled;
+      renderAll();
+      toast(`${item.enabled ? '已启用' : '已禁用'} “${item.name}” 启动项`);
+    });
+
+    // 标题栏按钮
+    els.btnMin.addEventListener('click', minimizeWindow);
+    els.btnMax.addEventListener('click', toggleMax);
+    els.btnClose.addEventListener('click', confirmQuit);
+    els.restorePill.addEventListener('click', restoreWindow);
+
+    // 退出 / 电源演示的重开按钮
+    $('#btn-reopen').addEventListener('click', () => location.reload());
+    els.btnPowerRestart.addEventListener('click', () => location.reload());
+
+    // 键盘
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (dialogState) { dialogState.close(); e.preventDefault(); return; }
+        if (!els.ctxMenu.hidden) { hideContextMenu(); return; }
+        const open = $('.menu.open');
+        if (open) {
+          const trig = open.querySelector('.menu-trigger');
+          closeMenus();
+          if (trig) trig.focus();
+          e.preventDefault();
+        }
+        return;
+      }
+      const typing = document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+      if (e.key === 'F5') {
+        e.preventDefault();
+        if (typing || dialogState || state.quit || state.power || state.minimized) return;
+        doRefresh();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        if (dialogState || state.quit || state.power || state.minimized) return;
+        openNewTask();
+      }
+    });
+
+    // 图表尺寸变化 / 主题切换时重绘
+    if ('ResizeObserver' in window) {
+      const ro = new ResizeObserver(() => drawCharts());
+      ro.observe(els.cpuChart);
+      ro.observe(els.memChart);
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', () => { drawCharts(); });
+  }
+
+  // ============================================================
+  // 初始化
+  // ============================================================
+  function init() {
+    // 图标槽位
+    $('#app-mark').innerHTML = ICON.pulse;
+    $('#rs-mark').innerHTML = ICON.pulse;
+    $('#quit-mark').innerHTML = ICON.pulse;
+    $('#ic-min').innerHTML = ICON.minimize;
+    $('#ic-max').innerHTML = ICON.maximize;
+    $('#ic-close').innerHTML = ICON.x;
+    $('#ic-search').innerHTML = ICON.search;
+    $('#ic-clear').innerHTML = ICON.x;
+    $('#ic-refresh').innerHTML = ICON.refresh;
+    $('#ic-new').innerHTML = ICON.plus;
+    $$('[data-icon]').forEach((el) => { el.innerHTML = ICON[el.dataset.icon] || ''; });
+    els.toastIc.innerHTML = ICON.check;
+    els.pinChip.innerHTML = `${ICON.pin}已置顶`;
+    $('#ci-proc').innerHTML = ICON.layers;
+    $('#ci-cpu').innerHTML = ICON.cpu;
+    $('#ci-mem').innerHTML = ICON.memory;
+    $('#ci-user').innerHTML = ICON.users;
+    $$('.mi-check').forEach((el) => { el.innerHTML = ICON.check; });
+
+    // 进程
+    state.processes = SEED.map(makeProc);
+    state.filteredCount = state.processes.length;
+
+    // 初始曲线（让图表一打开就有 60 秒上下文）
+    const initCpu = clamp(SEED.reduce((s, p) => s + p[5], 0) + 0.3, 0, 100);
+    const initMemMB = SEED.reduce((s, p) => s + (p[6] ?? 0), 0) + KERNEL_MB;
+    const initMemPct = initMemMB / TOTAL_MB * 100;
+    state.cpuHist = Array.from({ length: 60 }, (_, i) => clamp(initCpu + Math.sin(i / 6.5) * 3.2 + (Math.random() - 0.5) * 3, 3, 100));
+    state.memHist = Array.from({ length: 60 }, (_, i) => clamp(initMemPct + Math.sin(i / 9) * 0.5, 0, 100));
+
+    els.tableWrap.classList.toggle('compact', !state.detailed);
+    updateMenuChecks();
+    syncMenuState();
+    bindEvents();
+
+    sample(false);
+    window.setInterval(() => sample(false), 1000);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
