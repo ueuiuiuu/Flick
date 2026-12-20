@@ -1907,8 +1907,19 @@ button{ color: inherit; }
   // ============================================================
   // 渲染：应用历史记录 / 启动应用 / 用户 / 服务
   // ============================================================
+  function matchesQuery(...parts) {
+    const q = state.filter.trim().toLowerCase();
+    if (!q) return true;
+    return parts.some((v) => String(v ?? '').toLowerCase().includes(q));
+  }
+
+  function emptyRow(cols, text) {
+    return `<tr class="empty"><td colspan="${cols}">${text}</td></tr>`;
+  }
+
   function renderHistory() {
-    const rows = HISTORY_SEED.map((h) => {
+    const list = HISTORY_SEED.filter((h) => matchesQuery(h.name));
+    const rows = list.length ? list.map((h) => {
       const bars = Array.from({ length: 24 }, (_, i) => {
         const v = Math.abs(Math.sin((i + 1) * (h.seed + 1) * 1.37) * Math.cos((i + 2) * 0.61 + h.seed)) * 88 + 6;
         const hgt = Math.round(v);
@@ -1920,14 +1931,17 @@ button{ color: inherit; }
         <td class="num">${h.mem.toFixed(1)} MB</td>
         <td><span class="hist-bars" title="过去 24 小时每小时的 CPU 使用率">${bars}</span></td>
       </tr>`;
-    }).join('');
+    }).join('') : emptyRow(4, '没有匹配的应用');
     els.historyTable.innerHTML = `<colgroup><col><col style="width:120px"><col style="width:120px"><col style="width:180px"></colgroup>
       <thead><tr><th>应用</th><th class="num">CPU 时间</th><th class="num">平均内存</th><th>过去 24 小时 CPU 使用率</th></tr></thead>
       <tbody>${rows}</tbody>`;
   }
 
   function renderStartup() {
-    const rows = state.startup.map((s, i) => {
+    const list = state.startup
+      .map((s, i) => ({ s, i }))
+      .filter(({ s }) => matchesQuery(s.name, s.publisher, s.impact, s.enabled ? '已启用' : '已禁用', s.location));
+    const rows = list.length ? list.map(({ s, i }) => {
       const cls = s.impact === '高' ? 'high' : s.impact === '中' ? 'mid' : 'low';
       return `<tr>
         <td><div class="name-cell"><span class="picon k-${s.kind}">${ICON[s.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(s.name)}</span></span></div></td>
@@ -1935,7 +1949,7 @@ button{ color: inherit; }
         <td><span class="impact ${cls}"><i></i>${esc(s.impact)}</span></td>
         <td><div class="switch-cell"><button class="switch" type="button" role="switch" aria-checked="${s.enabled ? 'true' : 'false'}" aria-label="${esc(s.name)} 开机启动" data-startup="${i}"></button><span>${s.enabled ? '已启用' : '已禁用'}</span></div></td>
       </tr>`;
-    }).join('');
+    }).join('') : emptyRow(4, '没有匹配的启动项');
     els.startupTable.innerHTML = `<colgroup><col><col style="width:190px"><col style="width:100px"><col style="width:130px"></colgroup>
       <thead><tr><th>名称</th><th>发行者</th><th>启动影响</th><th>状态</th></tr></thead>
       <tbody>${rows}</tbody>`;
@@ -1959,27 +1973,29 @@ button{ color: inherit; }
       { sub: '当前会话', cls: '', name: 'YG', status: '活动', session: 1, acc: yg },
       { sub: '系统账户', cls: 'sys', name: 'SYSTEM', status: '活动', session: 0, acc: sys }
     ];
-    const rows = users.map((u) => `<tr>
+    const visibleUsers = users.filter((u) => matchesQuery(u.name, u.sub, u.status));
+    const rows = visibleUsers.length ? visibleUsers.map((u) => `<tr>
       <td><div class="user-cell"><span class="avatar ${u.cls}">${u.name.slice(0, 1)}</span><span class="pname"><span class="nm">${u.name}</span><span class="desc">${u.sub}</span></span></div></td>
       <td><span class="st"><i class="${u.status === '活动' ? 'run' : 'susp'}"></i>${u.status}</span></td>
       <td class="num">${u.acc.cpu.toFixed(1)}%</td>
       <td class="num">${fmtMemMB(u.acc.mem)}</td>
       <td class="num">${u.acc.count}</td>
       <td class="num">${u.session}</td>
-    </tr>`).join('');
+    </tr>`).join('') : emptyRow(6, '没有匹配的用户');
     els.usersTable.innerHTML = `<colgroup><col><col style="width:100px"><col style="width:90px"><col style="width:100px"><col style="width:80px"><col style="width:70px"></colgroup>
       <thead><tr><th>用户</th><th>状态</th><th class="num">CPU</th><th class="num">内存</th><th class="num">进程</th><th class="num">会话</th></tr></thead>
       <tbody>${rows}</tbody>`;
   }
 
   function renderServices() {
-    const rows = SERVICES_SEED.map((s) => `<tr>
+    const list = SERVICES_SEED.filter((s) => matchesQuery(s.name, s.svc, s.start, s.running ? '正在运行' : '已停止', s.desc));
+    const rows = list.length ? list.map((s) => `<tr>
       <td><div class="name-cell"><span class="picon k-service">${ICON.service}</span><span class="pname"><span class="nm">${esc(s.name)}</span><span class="desc">${esc(s.desc)}</span></span></div></td>
       <td class="cell-desc">${esc(s.svc)}</td>
       <td class="num">${s.pid == null ? '<span class="dash">—</span>' : s.pid}</td>
       <td><span class="st"><i class="${s.running ? 'run' : 'susp'}"></i>${s.running ? '正在运行' : '已停止'}</span></td>
       <td class="cell-desc">${esc(s.start)}</td>
-    </tr>`).join('');
+    </tr>`).join('') : emptyRow(5, '没有匹配的服务');
     els.servicesTable.innerHTML = `<colgroup><col><col style="width:150px"><col style="width:70px"><col style="width:100px"><col style="width:130px"></colgroup>
       <thead><tr><th>名称</th><th>服务名</th><th class="num">PID</th><th>状态</th><th>启动类型</th></tr></thead>
       <tbody>${rows}</tbody>`;
@@ -2597,6 +2613,7 @@ button{ color: inherit; }
   // ============================================================
   function setPage(page) {
     if (!PAGE_TITLES[page]) return;
+    const changed = state.activePage !== page;
     state.activePage = page;
     $$('.side-item').forEach((b) => {
       const on = b.dataset.page === page;
@@ -2613,8 +2630,22 @@ button{ color: inherit; }
     for (const [k, el] of Object.entries(views)) el.classList.toggle('hidden', k !== page);
     els.btnSettings.classList.toggle('active', page === 'settings');
     els.pageTitle.textContent = PAGE_TITLES[page];
-    const procPages = page === 'processes' || page === 'details';
-    els.searchWrap.hidden = !procPages;
+    const placeholders = {
+      processes: '搜索名称、PID 或用户',
+      details: '搜索名称、PID 或用户',
+      history: '搜索应用名称',
+      startup: '搜索启动项、位置或命令',
+      users: '搜索用户',
+      services: '搜索服务名称、服务名或状态'
+    };
+    const showSearch = page !== 'perf' && page !== 'settings';
+    els.searchWrap.hidden = !showSearch;
+    if (showSearch) els.filter.placeholder = placeholders[page] || '搜索';
+    if (changed) {
+      state.filter = '';
+      els.filter.value = '';
+      els.filterClear.hidden = true;
+    }
     renderAll();
     if (page === 'perf') requestAnimationFrame(() => { renderPerf(); drawCharts(); });
   }

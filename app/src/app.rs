@@ -194,6 +194,13 @@ pub struct TaskManagerApp {
     detail_sort_seen: Option<Sort>,
     detail_order: Vec<usize>,
     needs_detail_order: bool,
+    // Search applies to every list page; the matching index lists are rebuilt
+    // only when the query or the data changes (no per-frame filtering).
+    needs_aux_filter: bool,
+    services_view: Vec<usize>,
+    startup_view: Vec<usize>,
+    users_view: Vec<usize>,
+    history_view: Vec<usize>,
     sel_identity: Option<RowIdentity>,
     proc_selected_row: Option<usize>,
     detail_selected_row: Option<usize>,
@@ -252,6 +259,11 @@ impl TaskManagerApp {
             detail_sort_seen: None,
             detail_order: Vec::new(),
             needs_detail_order: true,
+            needs_aux_filter: true,
+            services_view: Vec::new(),
+            startup_view: Vec::new(),
+            users_view: Vec::new(),
+            history_view: Vec::new(),
             sel_identity: None,
             proc_selected_row: None,
             detail_selected_row: None,
@@ -374,6 +386,52 @@ impl TaskManagerApp {
         self.ensure_icons(&data);
         self.needs_proc_order = true;
         self.needs_detail_order = true;
+        self.needs_aux_filter = true;
+    }
+
+    /// Filtered index lists for the list pages outside 进程/详细信息.
+    /// Rebuilt when the query changes (or new data arrives).
+    fn rebuild_aux_views(&mut self, data: &Snapshot) {
+        let q = self.filter.trim();
+        let empty = q.is_empty();
+
+        self.services_view.clear();
+        for (i, s) in data.services.iter().enumerate() {
+            let status = if s.running { "正在运行" } else { "已停止" };
+            if empty
+                || contains_ci(&s.name, q)
+                || contains_ci(&s.service_name, q)
+                || contains_ci(&s.start_type, q)
+                || contains_ci(status, q)
+            {
+                self.services_view.push(i);
+            }
+        }
+
+        self.startup_view.clear();
+        for (i, s) in data.startup.iter().enumerate() {
+            if empty
+                || contains_ci(&s.name, q)
+                || contains_ci(&s.command, q)
+                || contains_ci(&s.location, q)
+            {
+                self.startup_view.push(i);
+            }
+        }
+
+        self.users_view.clear();
+        for (i, u) in self.user_rows.iter().enumerate() {
+            if empty || contains_ci(&u.name, q) {
+                self.users_view.push(i);
+            }
+        }
+
+        self.history_view.clear();
+        for (i, h) in self.history.iter().enumerate() {
+            if empty || contains_ci(&h.name, q) {
+                self.history_view.push(i);
+            }
+        }
     }
 
     fn ensure_views(&mut self, data: &Snapshot) {
@@ -388,6 +446,10 @@ impl TaskManagerApp {
             self.rebuild_detail_view(data);
             self.detail_sort_seen = self.detail_sort;
             self.needs_detail_order = false;
+        }
+        if self.needs_aux_filter {
+            self.rebuild_aux_views(data);
+            self.needs_aux_filter = false;
         }
     }
 
@@ -639,8 +701,18 @@ impl TaskManagerApp {
         let side_w = 196.0;
         ui.column().w(win_w).h(win_h).gap(0.0).children(|ui| {
             ui.row().w(win_w).h(main_h).gap(0.0).children(|ui| {
+                let page_before = self.page;
                 if !self.sidebar_collapsed {
                     tm_cpui::nav::sidebar(ui, &mut self.page);
+                }
+                if self.page != page_before {
+                    // A query typed on one page should not silently hide rows
+                    // on the next one; start each page with a clean search box.
+                    self.filter.clear();
+                    self.needs_proc_order = true;
+                    self.needs_detail_order = true;
+                    self.needs_aux_filter = true;
+                    ui.request_repaint();
                 }
                 let main_w = if self.sidebar_collapsed {
                     win_w
@@ -649,6 +721,10 @@ impl TaskManagerApp {
                 };
                 ui.column().w(main_w).h(main_h).gap(0.0).children(|ui| {
                     self.page_bar(ui, data);
+                    // The search box and the page switch (which clears the query)
+                    // live in the page bar; fold their effects in before the list
+                    // page below is built so results update in the same frame.
+                    self.ensure_views(data);
                     let page = self.page;
                     let content_h = (main_h - 52.0).max(0.0);
                     ui.column()
@@ -735,19 +811,40 @@ impl TaskManagerApp {
                         .muted();
                     }
                     Page::History => {
-                        ui.text("本次运行期间的应用占用").text_sm().muted();
+                        if self.filter.trim().is_empty() {
+                            ui.text("本次运行期间的应用占用").text_sm().muted();
+                        } else {
+                            ui.text(format_args!("筛选出 {} 项", self.history_view.len()))
+                                .text_sm()
+                                .muted();
+                        }
                     }
                     Page::Startup => {
-                        ui.text(format_args!(
-                            "已启用 {} 项，共 {} 项 · 只读展示",
-                            data.startup.iter().filter(|s| s.enabled).count(),
-                            data.startup.len()
-                        ))
-                        .text_sm()
-                        .muted();
+                        if self.filter.trim().is_empty() {
+                            ui.text(format_args!(
+                                "已启用 {} 项，共 {} 项 · 只读展示",
+                                data.startup.iter().filter(|s| s.enabled).count(),
+                                data.startup.len()
+                            ))
+                            .text_sm()
+                            .muted();
+                        } else {
+                            ui.text(format_args!(
+                                "筛选出 {} 项 · 只读展示",
+                                self.startup_view.len()
+                            ))
+                            .text_sm()
+                            .muted();
+                        }
                     }
                     Page::Users => {
-                        ui.text("当前登录用户与进程分组").text_sm().muted();
+                        if self.filter.trim().is_empty() {
+                            ui.text("当前登录用户与进程分组").text_sm().muted();
+                        } else {
+                            ui.text(format_args!("筛选出 {} 项", self.users_view.len()))
+                                .text_sm()
+                                .muted();
+                        }
                     }
                     Page::Details => {
                         ui.text(format_args!("{} 个进程 · 详细信息", data.process_count))
@@ -755,13 +852,19 @@ impl TaskManagerApp {
                             .muted();
                     }
                     Page::Services => {
-                        ui.text(format_args!(
-                            "{} 个服务正在运行，共 {} 个",
-                            data.services.iter().filter(|s| s.running).count(),
-                            data.services.len()
-                        ))
-                        .text_sm()
-                        .muted();
+                        if self.filter.trim().is_empty() {
+                            ui.text(format_args!(
+                                "{} 个服务正在运行，共 {} 个",
+                                data.services.iter().filter(|s| s.running).count(),
+                                data.services.len()
+                            ))
+                            .text_sm()
+                            .muted();
+                        } else {
+                            ui.text(format_args!("筛选出 {} 项", self.services_view.len()))
+                                .text_sm()
+                                .muted();
+                        }
                     }
                     Page::Settings => {
                         ui.text("刷新频率与外观").text_sm().muted();
@@ -769,15 +872,29 @@ impl TaskManagerApp {
                 }
                 ui.spacer();
 
-                if matches!(self.page, Page::Processes | Page::Details) {
+                // 除性能与设置外，每个列表页都有自己的搜索框。
+                let placeholder = match self.page {
+                    Page::Processes | Page::Details => Some("搜索名称、PID 或用户"),
+                    Page::History => Some("搜索应用名称"),
+                    Page::Startup => Some("搜索启动项、位置或命令"),
+                    Page::Users => Some("搜索用户"),
+                    Page::Services => Some("搜索服务名称、服务名或状态"),
+                    Page::Performance | Page::Settings => None,
+                };
+                if let Some(placeholder) = placeholder {
                     let changed = ui
                         .text_input(&mut self.filter)
-                        .placeholder("搜索名称、PID 或用户")
+                        .placeholder(placeholder)
                         .w(220.0)
                         .changed();
                     if changed {
                         self.needs_proc_order = true;
                         self.needs_detail_order = true;
+                        self.needs_aux_filter = true;
+                        // The subtitle was already drawn above with the previous
+                        // query; ask for one more frame so it and the list update
+                        // together, without waiting for the next sampler tick.
+                        ui.request_repaint();
                     }
                 }
                 if ui
@@ -1141,6 +1258,10 @@ impl TaskManagerApp {
             ui.empty("正在收集应用历史…");
             return;
         }
+        if self.history_view.is_empty() {
+            ui.empty("没有匹配的应用");
+            return;
+        }
         let columns = [
             TableColumn::new("应用").w_fill(),
             TableColumn::new("CPU 时间").w(120.0).align(Align::End),
@@ -1149,11 +1270,12 @@ impl TaskManagerApp {
             TableColumn::new("当前进程").w(90.0).align(Align::End),
         ];
         let history = &self.history;
-        ui.table(&columns, history.len())
+        let view = &self.history_view;
+        ui.table(&columns, view.len())
             .h_fill()
             .row_height(30.0)
             .show(|row, i| {
-                let h = &history[i];
+                let h = &history[view[i]];
                 row.cell(|ui| {
                     ui.row().gap(8.0).items_center().children(|ui| {
                         ui.icon(proc_icon(&h.name));
@@ -1186,6 +1308,10 @@ impl TaskManagerApp {
             ui.empty("没有发现启动项，或读取注册表失败。");
             return;
         }
+        if self.startup_view.is_empty() {
+            ui.empty("没有匹配的启动项");
+            return;
+        }
         let columns = [
             TableColumn::new("名称").w(220.0),
             TableColumn::new("状态").w(88.0),
@@ -1193,11 +1319,12 @@ impl TaskManagerApp {
             TableColumn::new("命令").w_fill(),
         ];
         let startup = &data.startup;
-        ui.table(&columns, startup.len())
+        let view = &self.startup_view;
+        ui.table(&columns, view.len())
             .h_fill()
             .row_height(30.0)
             .show(|row, i| {
-                let s = &startup[i];
+                let s = &startup[view[i]];
                 row.text(&s.name).text_sm();
                 row.text(if s.enabled { "已启用" } else { "已禁用" }).text_sm();
                 row.text(&s.location).text_sm().muted();
@@ -1248,6 +1375,10 @@ impl TaskManagerApp {
             ui.empty("正在收集用户信息…");
             return;
         }
+        if self.users_view.is_empty() {
+            ui.empty("没有匹配的用户");
+            return;
+        }
         let columns = [
             TableColumn::new("用户").w_fill(),
             TableColumn::new("状态").w(90.0),
@@ -1256,11 +1387,12 @@ impl TaskManagerApp {
             TableColumn::new("进程").w(80.0).align(Align::End),
         ];
         let rows = &self.user_rows;
-        ui.table(&columns, rows.len())
+        let view = &self.users_view;
+        ui.table(&columns, view.len())
             .h_fill()
             .row_height(30.0)
             .show(|row, i| {
-                let u = &rows[i];
+                let u = &rows[view[i]];
                 row.cell(|ui| {
                     ui.row().gap(8.0).items_center().children(|ui| {
                         ui.icon(IconName::User);
@@ -1448,6 +1580,10 @@ impl TaskManagerApp {
             ui.empty("没有读取到服务列表。");
             return;
         }
+        if self.services_view.is_empty() {
+            ui.empty("没有匹配的服务");
+            return;
+        }
         let columns = [
             TableColumn::new("名称").w_fill(),
             TableColumn::new("服务名").w(190.0),
@@ -1456,11 +1592,12 @@ impl TaskManagerApp {
             TableColumn::new("启动类型").w(86.0),
         ];
         let services = &data.services;
-        ui.table(&columns, services.len())
+        let view = &self.services_view;
+        ui.table(&columns, view.len())
             .h_fill()
             .row_height(30.0)
             .show(|row, i| {
-                let s = &services[i];
+                let s = &services[view[i]];
                 row.text(&s.name).text_sm();
                 row.text(&s.service_name).text_sm().muted();
                 match s.pid {
