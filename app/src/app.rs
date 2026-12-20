@@ -1531,7 +1531,10 @@ impl TaskManagerApp {
             let response = table.show(|row, i| {
                 let rd = display_for_row(&rows[i], groups, data, icons);
                 row.cell(|ui| {
-                    ui.row().gap(6.0).items_center().w_fill().children(|ui| {
+                    let chevron_w = ui.theme().control_height_sm;
+                    let icon_w = 16.0;
+                    let gap = 6.0;
+                    ui.row().gap(gap).items_center().w_fill().children(|ui| {
                         if let Some(count) = rd.count {
                             let chevron = if rd.expanded {
                                 IconName::ChevronDown
@@ -1552,17 +1555,20 @@ impl TaskManagerApp {
                             if let Some(bitmap) = rd.icon_bitmap {
                                 ui.image(bitmap).size(16, 16);
                             } else {
-                                ui.icon(rd.icon_fallback);
+                                ui.icon(rd.icon_fallback).size(icon_w);
                             }
                             ui.text(format_args!("{} ({count})", rd.name)).truncate();
                         } else {
-                            if rd.indent {
-                                ui.text("").w(20.0);
-                            }
+                            let leading_w = if rd.indent {
+                                chevron_w + icon_w + gap
+                            } else {
+                                chevron_w
+                            };
+                            ui.row().w(leading_w);
                             if let Some(bitmap) = rd.icon_bitmap {
                                 ui.image(bitmap).size(16, 16);
                             } else {
-                                ui.icon(rd.icon_fallback);
+                                ui.icon(rd.icon_fallback).size(icon_w);
                             }
                             ui.text(rd.name).truncate();
                         }
