@@ -786,11 +786,16 @@ impl TaskManagerApp {
 
         // Explicit widths here: CPUI's fill only distributes space the parent
         // already has, so the shell columns are pinned to the window size.
+        // The window has no system title bar (see main.rs); the single bar at
+        // the top carries the title, page heading, search, actions and window
+        // buttons, so there is no second bar under the title.
         let (win_w, win_h) = ui.window_size();
+        let title_h = 46.0;
         let status_h = 30.0;
-        let main_h = (win_h - status_h).max(0.0);
+        let main_h = (win_h - title_h - status_h).max(0.0);
         let side_w = 196.0;
         ui.column().w(win_w).h(win_h).gap(0.0).children(|ui| {
+            self.title_bar(ui, data);
             ui.row().w(win_w).h(main_h).gap(0.0).children(|ui| {
                 let page_before = self.page;
                 if !self.sidebar_collapsed {
@@ -811,16 +816,13 @@ impl TaskManagerApp {
                     (win_w - side_w).max(0.0)
                 };
                 ui.column().w(main_w).h(main_h).gap(0.0).children(|ui| {
-                    self.page_bar(ui, data);
-                    // The search box and the page switch (which clears the query)
-                    // live in the page bar; fold their effects in before the list
-                    // page below is built so results update in the same frame.
+                    // Search input (title bar) and the page switch above may have
+                    // changed the query; fold those in before the page is built.
                     self.ensure_views(data);
                     let page = self.page;
-                    let content_h = (main_h - 52.0).max(0.0);
                     ui.column()
                         .w_fill()
-                        .h(content_h)
+                        .h(main_h)
                         .gap(10.0)
                         .p(12.0)
                         .children(|ui| match page {
@@ -849,16 +851,21 @@ impl TaskManagerApp {
         }
     }
 
-    fn page_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+    /// The single top bar: a draggable title bar that also holds the page
+    /// heading, search box, page actions and the window buttons. The window
+    /// itself has no system decorations (see `main.rs`).
+    fn title_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         let surface = ui.theme().surface;
+        let (win_w, _) = ui.window_size();
         ui.row()
             .w_fill()
-            .h(52.0)
-            .px(12.0)
-            .gap(10.0)
+            .h(46.0)
+            .px(8.0)
+            .gap(8.0)
             .items_center()
             .bg(surface)
             .bordered()
+            .drag_window()
             .children(|ui| {
                 let toggle_icon = if self.sidebar_collapsed {
                     IconName::Sidebar
@@ -882,84 +889,13 @@ impl TaskManagerApp {
                     self.sidebar_collapsed = !self.sidebar_collapsed;
                 }
 
+                ui.icon(IconName::Layers);
+                ui.text("任务管理器").font_bold();
+                ui.text("|").text_sm().muted();
                 ui.text(self.page.title()).font_bold();
-                match self.page {
-                    Page::Processes => {
-                        ui.text(format_args!(
-                            "{} 个进程 · 每 {}刷新",
-                            data.process_count,
-                            refresh_text(self.refresh_ms)
-                        ))
-                        .text_sm()
-                        .muted();
-                    }
-                    Page::Performance => {
-                        ui.text(format_args!(
-                            "实时系统性能 · 每 {}刷新",
-                            refresh_text(self.refresh_ms)
-                        ))
-                        .text_sm()
-                        .muted();
-                    }
-                    Page::History => {
-                        if self.filter.trim().is_empty() {
-                            ui.text("本次运行期间的应用占用").text_sm().muted();
-                        } else {
-                            ui.text(format_args!("筛选出 {} 项", self.history_view.len()))
-                                .text_sm()
-                                .muted();
-                        }
-                    }
-                    Page::Startup => {
-                        if self.filter.trim().is_empty() {
-                            ui.text(format_args!(
-                                "已启用 {} 项，共 {} 项 · 只读展示",
-                                data.startup.iter().filter(|s| s.enabled).count(),
-                                data.startup.len()
-                            ))
-                            .text_sm()
-                            .muted();
-                        } else {
-                            ui.text(format_args!(
-                                "筛选出 {} 项 · 只读展示",
-                                self.startup_view.len()
-                            ))
-                            .text_sm()
-                            .muted();
-                        }
-                    }
-                    Page::Users => {
-                        if self.filter.trim().is_empty() {
-                            ui.text("当前登录用户与进程分组").text_sm().muted();
-                        } else {
-                            ui.text(format_args!("筛选出 {} 项", self.users_view.len()))
-                                .text_sm()
-                                .muted();
-                        }
-                    }
-                    Page::Details => {
-                        ui.text(format_args!("{} 个进程 · 详细信息", data.process_count))
-                            .text_sm()
-                            .muted();
-                    }
-                    Page::Services => {
-                        if self.filter.trim().is_empty() {
-                            ui.text(format_args!(
-                                "{} 个服务正在运行，共 {} 个",
-                                data.services.iter().filter(|s| s.running).count(),
-                                data.services.len()
-                            ))
-                            .text_sm()
-                            .muted();
-                        } else {
-                            ui.text(format_args!("筛选出 {} 项", self.services_view.len()))
-                                .text_sm()
-                                .muted();
-                        }
-                    }
-                    Page::Settings => {
-                        ui.text("刷新频率与外观").text_sm().muted();
-                    }
+                // At the minimum width the subtitle would crowd the actions.
+                if win_w >= 1020.0 {
+                    self.page_subtitle(ui, data);
                 }
                 ui.spacer();
 
@@ -982,12 +918,27 @@ impl TaskManagerApp {
                         self.needs_proc_order = true;
                         self.needs_detail_order = true;
                         self.needs_aux_filter = true;
-                        // The subtitle was already drawn above with the previous
+                        // The heading was already drawn above with the previous
                         // query; ask for one more frame so it and the list update
                         // together, without waiting for the next sampler tick.
                         ui.request_repaint();
                     }
                 }
+
+                // 进程页右上角：运行新任务
+                if self.page == Page::Processes
+                    && ui
+                        .button("运行新任务")
+                        .icon(IconName::Plus)
+                        .small()
+                        .tooltip("运行新任务 (Ctrl+N)")
+                        .clicked()
+                {
+                    self.task_input.clear();
+                    self.task_elevated = false;
+                    ui.open_dialog("new-task");
+                }
+
                 if ui
                     .button("刷新")
                     .icon(IconName::Refresh)
@@ -999,7 +950,130 @@ impl TaskManagerApp {
                     self.request_refresh();
                     self.notice = Some(("正在刷新…".to_string(), true));
                 }
+
+                // 自绘标题栏的窗口按钮
+                ui.text("").w(4.0);
+                if ui
+                    .button("最小化")
+                    .icon(IconName::Minus)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip("最小化")
+                    .tab_stop(false)
+                    .clicked()
+                {
+                    ui.minimize_window();
+                }
+                let maximized = ui.window_maximized();
+                let max_button = ui
+                    .button("最大化")
+                    .icon(if maximized {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    })
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(if maximized { "还原" } else { "最大化" });
+                if max_button.tab_stop(false).maximize_button().clicked() {
+                    ui.set_window_maximized(!maximized);
+                }
+                if ui
+                    .button("关闭")
+                    .icon(IconName::Close)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip("关闭")
+                    .tab_stop(false)
+                    .clicked()
+                {
+                    ui.request_close();
+                }
             });
+    }
+
+    fn page_subtitle(&self, ui: &mut Ui<'_>, data: &Snapshot) {
+        match self.page {
+            Page::Processes => {
+                ui.text(format_args!(
+                    "{} 个进程 · 每 {}刷新",
+                    data.process_count,
+                    refresh_text(self.refresh_ms)
+                ))
+                .text_sm()
+                .muted();
+            }
+            Page::Performance => {
+                ui.text(format_args!(
+                    "实时系统性能 · 每 {}刷新",
+                    refresh_text(self.refresh_ms)
+                ))
+                .text_sm()
+                .muted();
+            }
+            Page::History => {
+                if self.filter.trim().is_empty() {
+                    ui.text("本次运行期间的应用占用").text_sm().muted();
+                } else {
+                    ui.text(format_args!("筛选出 {} 项", self.history_view.len()))
+                        .text_sm()
+                        .muted();
+                }
+            }
+            Page::Startup => {
+                if self.filter.trim().is_empty() {
+                    ui.text(format_args!(
+                        "已启用 {} 项，共 {} 项 · 只读展示",
+                        data.startup.iter().filter(|s| s.enabled).count(),
+                        data.startup.len()
+                    ))
+                    .text_sm()
+                    .muted();
+                } else {
+                    ui.text(format_args!(
+                        "筛选出 {} 项 · 只读展示",
+                        self.startup_view.len()
+                    ))
+                    .text_sm()
+                    .muted();
+                }
+            }
+            Page::Users => {
+                if self.filter.trim().is_empty() {
+                    ui.text("当前登录用户与进程分组").text_sm().muted();
+                } else {
+                    ui.text(format_args!("筛选出 {} 项", self.users_view.len()))
+                        .text_sm()
+                        .muted();
+                }
+            }
+            Page::Details => {
+                ui.text(format_args!("{} 个进程 · 详细信息", data.process_count))
+                    .text_sm()
+                    .muted();
+            }
+            Page::Services => {
+                if self.filter.trim().is_empty() {
+                    ui.text(format_args!(
+                        "{} 个服务正在运行，共 {} 个",
+                        data.services.iter().filter(|s| s.running).count(),
+                        data.services.len()
+                    ))
+                    .text_sm()
+                    .muted();
+                } else {
+                    ui.text(format_args!("筛选出 {} 项", self.services_view.len()))
+                        .text_sm()
+                        .muted();
+                }
+            }
+            Page::Settings => {
+                ui.text("刷新频率与外观").text_sm().muted();
+            }
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
@@ -2129,6 +2203,14 @@ impl Default for TaskManagerApp {
 
 impl App for TaskManagerApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
+        // `run()` quits by default when the last window closes, but overriding
+        // `update` replaces that default: quit explicitly once the window is
+        // gone, otherwise the custom title bar's close button would leave a
+        // headless process running in the background.
+        if app.windows().is_empty() {
+            app.quit();
+            return;
+        }
         self.ensure_started(app);
         let generation = self.shared.generation.load(AtomicOrdering::Acquire);
         if generation != self.last_gen {
