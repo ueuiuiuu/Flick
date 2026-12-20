@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use cpui::{
     Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Side, Shortcut, Sort,
-    TableColumn, Ui, Waker,
+    TableColumn, Ui, Waker, Window,
 };
 use tm_cpui::widgets::{gb, mb, stat_card, stat_pair};
 use tm_cpui::Page;
@@ -97,6 +97,7 @@ struct UserRow {
 enum ConfirmAction {
     Kill { pid: u32, tree: bool },
     KillGroup { key: String, tree: bool },
+    Quit,
     Shutdown,
     Logoff,
 }
@@ -222,6 +223,8 @@ pub struct TaskManagerApp {
     user_rows: Vec<UserRow>,
 
     pending_confirm: Option<ConfirmAction>,
+    request_quit_confirm: bool,
+    quit_confirmed: bool,
     notice: Option<(String, bool)>,
 }
 
@@ -285,6 +288,8 @@ impl TaskManagerApp {
             prev_cpu_times: HashMap::new(),
             user_rows: Vec::new(),
             pending_confirm: None,
+            request_quit_confirm: false,
+            quit_confirmed: false,
             notice: None,
         }
     }
@@ -1132,7 +1137,8 @@ impl TaskManagerApp {
                     }
                     ui.menu_separator();
                     if ui.menu_item("退出管理器").clicked() {
-                        ui.quit();
+                        self.pending_confirm = Some(ConfirmAction::Quit);
+                        ui.open_dialog("confirm");
                     }
                 });
                 ui.submenu("选项").children(|ui| {
@@ -2001,6 +2007,13 @@ impl TaskManagerApp {
     // -----------------------------------------------------------------------
 
     fn dialogs(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        if std::mem::take(&mut self.request_quit_confirm) {
+            ui.close_dialog("new-task");
+            ui.close_dialog("about");
+            self.pending_confirm = Some(ConfirmAction::Quit);
+            ui.open_dialog("confirm");
+        }
+
         let mut submit = false;
         ui.dialog("new-task")
             .title("新建任务")
@@ -2083,6 +2096,11 @@ impl TaskManagerApp {
                         if *tree { "结束进程树" } else { "结束进程" },
                     )
                 }
+                ConfirmAction::Quit => (
+                    "退出管理器".to_string(),
+                    "确定要退出任务管理器吗？".to_string(),
+                    "退出",
+                ),
                 ConfirmAction::Shutdown => (
                     "关机".to_string(),
                     "确定要关闭计算机吗？未保存的工作可能会丢失。".to_string(),
@@ -2103,7 +2121,7 @@ impl TaskManagerApp {
                 .confirmed();
             if confirmed {
                 if let Some(action) = self.pending_confirm.take() {
-                    self.execute_confirm(action, data);
+                    self.execute_confirm(ui, action, data);
                 }
             }
         }
@@ -2129,7 +2147,7 @@ impl TaskManagerApp {
             });
     }
 
-    fn execute_confirm(&mut self, action: ConfirmAction, data: &Snapshot) {
+    fn execute_confirm(&mut self, ui: &mut Ui<'_>, action: ConfirmAction, data: &Snapshot) {
         match action {
             ConfirmAction::Kill { pid, tree } => {
                 let result = if tree {
@@ -2181,6 +2199,10 @@ impl TaskManagerApp {
                     }
                 }
             }
+            ConfirmAction::Quit => {
+                self.quit_confirmed = true;
+                ui.quit();
+            }
             ConfirmAction::Shutdown => {
                 if let Err(e) = sys::ops::shutdown() {
                     self.notice = Some((e, false));
@@ -2218,6 +2240,14 @@ impl App for TaskManagerApp {
             self.last_gen = generation;
             self.on_snapshot(first);
         }
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        if self.quit_confirmed {
+            return true;
+        }
+        self.request_quit_confirm = true;
+        false
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
