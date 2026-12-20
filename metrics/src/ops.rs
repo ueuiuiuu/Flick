@@ -22,15 +22,16 @@ use windows::Win32::System::Shutdown::{
     SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_APPLICATION, SHUTDOWN_REASON,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
 use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, SW_RESTORE,
     SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -309,6 +310,86 @@ pub fn switch_to(pid: u32) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Open file location
+// ---------------------------------------------------------------------------
+
+/// Pure string check for whether `path` looks like an openable filesystem path.
+/// Safe to call per frame: zero allocation and zero syscalls.
+pub fn has_file_location(path: &str) -> bool {
+    let trimmed = path.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('"')
+        && (trimmed.contains('\\') || trimmed.contains('/'))
+}
+
+fn normalize_win_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if !has_file_location(trimmed) {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(br"UNC\") {
+            let unc_rest = &rest[4..];
+            if !unc_rest.is_empty() {
+                return Some(format!(r"\\{unc_rest}"));
+            }
+        } else if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return Some(rest.to_string());
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+/// Opens Windows Explorer with `path` selected. Uses `CreateProcessW` directly
+/// to avoid loading Shell/Explorer COM DLLs into this process.
+pub fn open_file_location(path: &str) -> Result<(), String> {
+    let clean = normalize_win_path(path)
+        .ok_or_else(|| "该进程没有可定位的文件路径".to_string())?;
+    if !std::path::Path::new(&clean).exists() {
+        return Err(format!("找不到文件：{clean}"));
+    }
+    let explorer = std::env::var("SystemRoot")
+        .map(|root| format!(r"{root}\explorer.exe"))
+        .ok()
+        .filter(|p| std::path::Path::new(p).exists())
+        .unwrap_or_else(|| r"C:\Windows\explorer.exe".to_string());
+    let app_wide = wide(&explorer);
+    let mut cmd_wide = wide(&format!("\"{explorer}\" /select,\"{clean}\""));
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app_wide.as_ptr()),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            false,
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            None,
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("无法打开文件位置：{}", err_text(&e)))?;
+        if !pi.hThread.0.is_null() {
+            let _ = CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.0.is_null() {
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // New task
 // ---------------------------------------------------------------------------
 
@@ -460,6 +541,44 @@ mod tests {
         assert_eq!(
             collect_group_targets_from_map(&[1], Some(&children)),
             vec![2, 1]
+        );
+    }
+
+    #[test]
+    fn has_file_location_filters_non_paths() {
+        assert!(!has_file_location(""));
+        assert!(!has_file_location("   "));
+        assert!(!has_file_location("System"));
+        assert!(!has_file_location("svchost.exe"));
+        assert!(!has_file_location(r#"C:\bad"path\app.exe"#));
+        assert!(has_file_location(r"C:\Windows\System32\svchost.exe"));
+        assert!(has_file_location(r"\\server\share\app.exe"));
+        assert!(has_file_location(r"\\?\C:\Windows\notepad.exe"));
+        assert!(has_file_location("C:/Windows/notepad.exe"));
+    }
+
+    #[test]
+    fn normalize_win_path_strips_extended_prefixes() {
+        assert_eq!(normalize_win_path("System"), None);
+        assert_eq!(
+            normalize_win_path(r"  C:\Windows\notepad.exe  "),
+            Some(r"C:\Windows\notepad.exe".to_string())
+        );
+        assert_eq!(
+            normalize_win_path(r"\\?\C:\Windows\notepad.exe"),
+            Some(r"C:\Windows\notepad.exe".to_string())
+        );
+        assert_eq!(
+            normalize_win_path(r"\\?\UNC\server\share\app.exe"),
+            Some(r"\\server\share\app.exe".to_string())
+        );
+        assert_eq!(
+            normalize_win_path(r"\\?\unc\server\share\app.exe"),
+            Some(r"\\server\share\app.exe".to_string())
+        );
+        assert_eq!(
+            normalize_win_path(r"\\server\share\app.exe"),
+            Some(r"\\server\share\app.exe".to_string())
         );
     }
 }
