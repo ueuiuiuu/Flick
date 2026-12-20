@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -44,9 +45,14 @@ fn apply_command(command: SamplerCommand, interval_ms: &mut u64) {
     }
 }
 
-fn sampler_loop(shared: Arc<Shared>, rx: Receiver<SamplerCommand>, waker: Waker) {
+fn sampler_loop(
+    shared: Arc<Shared>,
+    rx: Receiver<SamplerCommand>,
+    waker: Waker,
+    initial_interval_ms: u64,
+) {
     let mut sampler = sys::Sampler::new();
-    let mut interval_ms = 1000u64;
+    let mut interval_ms = initial_interval_ms.clamp(250, 60_000);
     loop {
         let snapshot = sampler.sample();
         if let Ok(mut current) = shared.snapshot.lock() {
@@ -179,6 +185,7 @@ pub struct TaskManagerApp {
     task_elevated: bool,
     refresh_ms: u64,
     appearance: Appearance,
+    appearance_applied: bool,
 
     shared: Arc<Shared>,
     commands: Option<Sender<SamplerCommand>>,
@@ -231,6 +238,7 @@ impl TaskManagerApp {
             Ok("settings") => Page::Settings,
             _ => Page::Processes,
         };
+        let (refresh_ms, appearance) = load_settings();
         TaskManagerApp {
             page,
             sidebar_collapsed: false,
@@ -239,8 +247,9 @@ impl TaskManagerApp {
             filter: String::new(),
             task_input: String::new(),
             task_elevated: false,
-            refresh_ms: 1000,
-            appearance: Appearance::System,
+            refresh_ms,
+            appearance,
+            appearance_applied: false,
             shared: Arc::new(Shared {
                 snapshot: Mutex::new(Snapshot::default()),
                 generation: AtomicU64::new(0),
@@ -289,10 +298,11 @@ impl TaskManagerApp {
         self.commands = Some(tx);
         let shared = Arc::clone(&self.shared);
         let waker = app.waker();
+        let interval_ms = self.refresh_ms;
         let _ = std::thread::Builder::new()
             .name("tm-sampler".into())
             .stack_size(256 * 1024)
-            .spawn(move || sampler_loop(shared, rx, waker));
+            .spawn(move || sampler_loop(shared, rx, waker, interval_ms));
     }
 
     fn request_refresh(&self) {
@@ -735,6 +745,11 @@ impl TaskManagerApp {
     // -----------------------------------------------------------------------
 
     fn ui_frame(&mut self, ui: &mut Ui<'_>) {
+        if !self.appearance_applied {
+            // Apply the persisted appearance before the first frame is painted.
+            ui.set_appearance(self.appearance);
+            self.appearance_applied = true;
+        }
         let f5 = ui.key_pressed(Key::F5);
         let ctrl_n = ui
             .input()
@@ -1526,6 +1541,7 @@ impl TaskManagerApp {
                         if let Some(tx) = &self.commands {
                             let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
                         }
+                        save_settings(self.refresh_ms, self.appearance);
                     }
                 });
                 ui.row().w_fill().items_center().children(|ui| {
@@ -1544,6 +1560,7 @@ impl TaskManagerApp {
                     let changed = ui.select(&mut self.appearance, &looks).changed();
                     if changed {
                         ui.set_appearance(self.appearance);
+                        save_settings(self.refresh_ms, self.appearance);
                     }
                 });
             });
@@ -2139,6 +2156,79 @@ fn refresh_text(ms: u64) -> &'static str {
         10000 => "10 秒",
         _ => "1 秒",
     }
+}
+
+// ---------------------------------------------------------------------------
+// Persisted settings (refresh interval + appearance)
+// Stored as a tiny key=value file under %APPDATA%\FlickTaskManager.
+// ---------------------------------------------------------------------------
+
+const REFRESH_CHOICES: [u64; 5] = [500, 1000, 2000, 5000, 10_000];
+
+fn settings_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))?;
+    Some(
+        PathBuf::from(base)
+            .join("FlickTaskManager")
+            .join("settings.txt"),
+    )
+}
+
+fn appearance_key(appearance: Appearance) -> &'static str {
+    match appearance {
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+        _ => "system",
+    }
+}
+
+fn load_settings() -> (u64, Appearance) {
+    let mut refresh_ms = 1000u64;
+    let mut appearance = Appearance::System;
+    let Some(path) = settings_path() else {
+        return (refresh_ms, appearance);
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (refresh_ms, appearance);
+    };
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "refresh_ms" => {
+                if let Ok(ms) = value.trim().parse::<u64>() {
+                    if REFRESH_CHOICES.contains(&ms) {
+                        refresh_ms = ms;
+                    }
+                }
+            }
+            "appearance" => {
+                appearance = match value.trim() {
+                    "light" => Appearance::Light,
+                    "dark" => Appearance::Dark,
+                    _ => Appearance::System,
+                };
+            }
+            _ => {}
+        }
+    }
+    (refresh_ms, appearance)
+}
+
+fn save_settings(refresh_ms: u64, appearance: Appearance) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = format!(
+        "refresh_ms={}\nappearance={}\n",
+        refresh_ms,
+        appearance_key(appearance)
+    );
+    let _ = std::fs::write(path, body);
 }
 
 fn mem_percent(data: &Snapshot) -> f32 {
