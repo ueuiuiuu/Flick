@@ -87,9 +87,10 @@ struct UserRow {
     count: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ConfirmAction {
     Kill { pid: u32, tree: bool },
+    KillGroup { key: String, tree: bool },
     Shutdown,
     Logoff,
 }
@@ -458,6 +459,23 @@ impl TaskManagerApp {
         self.selected_pid = None;
         self.proc_selected_row = None;
         self.detail_selected_row = None;
+    }
+
+    fn has_kill_target(&self) -> bool {
+        self.selected_pid.is_some() || matches!(self.sel_identity, Some(RowIdentity::Group(_)))
+    }
+
+    fn kill_action(&self, tree: bool) -> Option<ConfirmAction> {
+        if let Some(pid) = self.selected_pid {
+            Some(ConfirmAction::Kill { pid, tree })
+        } else if let Some(RowIdentity::Group(ref key)) = self.sel_identity {
+            Some(ConfirmAction::KillGroup {
+                key: key.clone(),
+                tree,
+            })
+        } else {
+            None
+        }
     }
 
     fn ensure_icons(&mut self, data: &Snapshot) {
@@ -1025,10 +1043,11 @@ impl TaskManagerApp {
                         ui.open_dialog("new-task");
                     }
                     ui.menu_separator();
-                    let has_selection = self.selected_pid.is_some();
+                    let has_proc = self.selected_pid.is_some();
+                    let has_kill_target = self.has_kill_target();
                     if ui
                         .menu_item("切换到此进程")
-                        .disabled(!has_selection)
+                        .disabled(!has_proc)
                         .clicked()
                     {
                         if let Some(pid) = self.selected_pid {
@@ -1040,21 +1059,21 @@ impl TaskManagerApp {
                     }
                     if ui
                         .menu_item("结束任务")
-                        .disabled(!has_selection)
+                        .disabled(!has_kill_target)
                         .clicked()
                     {
-                        if let Some(pid) = self.selected_pid {
-                            self.pending_confirm = Some(ConfirmAction::Kill { pid, tree: false });
+                        if let Some(action) = self.kill_action(false) {
+                            self.pending_confirm = Some(action);
                             ui.open_dialog("confirm");
                         }
                     }
                     if ui
                         .menu_item("结束进程树")
-                        .disabled(!has_selection)
+                        .disabled(!has_kill_target)
                         .clicked()
                     {
-                        if let Some(pid) = self.selected_pid {
-                            self.pending_confirm = Some(ConfirmAction::Kill { pid, tree: true });
+                        if let Some(action) = self.kill_action(true) {
+                            self.pending_confirm = Some(action);
                             ui.open_dialog("confirm");
                         }
                     }
@@ -1477,16 +1496,16 @@ impl TaskManagerApp {
         let mut sort = self.detail_sort;
         let mut selected_row = self.detail_selected_row;
         let mut ctx_action = 0u8;
-        let order = &self.detail_order;
-        let icons = &self.icons;
-        {
+        let response = {
+            let order = &self.detail_order;
+            let icons = &self.icons;
             let table = ui
                 .table(&columns, order.len())
                 .h_fill()
                 .row_height(28.0)
                 .selected(&mut selected_row)
                 .sort(&mut sort);
-            let response = table.show(|row, i| {
+            table.show(|row, i| {
                 let p = &data.processes[order[i]];
                 row.cell(|ui| {
                     ui.row().gap(6.0).items_center().w_fill().children(|ui| {
@@ -1510,22 +1529,8 @@ impl TaskManagerApp {
                     p.path.as_str()
                 };
                 row.text(desc).text_sm().muted();
-            });
-
-            ui.context_menu(&response.response()).children(|ui| {
-                let has_proc = self.selected_pid.is_some();
-                if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
-                    ctx_action = 1;
-                }
-                ui.menu_separator();
-                if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
-                    ctx_action = 2;
-                }
-                if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
-                    ctx_action = 3;
-                }
-            });
-        }
+            })
+        };
 
         if selected_row != self.detail_selected_row {
             self.detail_selected_row = selected_row;
@@ -1546,6 +1551,20 @@ impl TaskManagerApp {
             self.proc_selected_row = None;
             self.needs_proc_order = true;
         }
+
+        ui.context_menu(&response.response()).children(|ui| {
+            let has_proc = self.selected_pid.is_some();
+            if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+                ctx_action = 1;
+            }
+            ui.menu_separator();
+            if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
+                ctx_action = 2;
+            }
+            if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
+                ctx_action = 3;
+            }
+        });
         if self.detail_sort != sort {
             self.detail_sort = sort;
             self.needs_detail_order = true;
@@ -1556,20 +1575,21 @@ impl TaskManagerApp {
     }
 
     fn handle_ctx_action(&mut self, ui: &mut Ui<'_>, action: u8) {
-        let Some(pid) = self.selected_pid else {
-            return;
-        };
         match action {
-            1 => match sys::ops::switch_to(pid) {
-                Ok(()) => self.notice = Some((format!("已切换到 PID {pid}"), true)),
-                Err(e) => self.notice = Some((e, false)),
-            },
+            1 => {
+                let Some(pid) = self.selected_pid else {
+                    return;
+                };
+                match sys::ops::switch_to(pid) {
+                    Ok(()) => self.notice = Some((format!("已切换到 PID {pid}"), true)),
+                    Err(e) => self.notice = Some((e, false)),
+                }
+            }
             2 | 3 => {
-                self.pending_confirm = Some(ConfirmAction::Kill {
-                    pid,
-                    tree: action == 3,
-                });
-                ui.open_dialog("confirm");
+                if let Some(confirm) = self.kill_action(action == 3) {
+                    self.pending_confirm = Some(confirm);
+                    ui.open_dialog("confirm");
+                }
             }
             _ => {}
         }
@@ -1655,17 +1675,17 @@ impl TaskManagerApp {
         let mut toggle_group: Option<usize> = None;
         let mut ctx_action = 0u8;
 
-        let rows = &self.proc_rows;
-        let groups = &self.proc_groups;
-        let icons = &self.icons;
-        {
+        let response = {
+            let rows = &self.proc_rows;
+            let groups = &self.proc_groups;
+            let icons = &self.icons;
             let table = ui
                 .table(columns, rows.len())
                 .h_fill()
                 .row_height(row_height)
                 .selected(&mut selected_row)
                 .sort(&mut sort);
-            let response = table.show(|row, i| {
+            table.show(|row, i| {
                 let rd = display_for_row(&rows[i], groups, data, icons);
                 row.cell(|ui| {
                     let chevron_w = ui.theme().control_height_sm;
@@ -1732,24 +1752,12 @@ impl TaskManagerApp {
                     let user = if rd.user.is_empty() { "—" } else { rd.user };
                     row.text(user).text_sm().muted();
                 }
-            });
+            })
+        };
 
-            ui.context_menu(&response.response()).children(|ui| {
-                let has_proc = self.selected_pid.is_some();
-                if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
-                    ctx_action = 1;
-                }
-                ui.menu_separator();
-                if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
-                    ctx_action = 2;
-                }
-                if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
-                    ctx_action = 3;
-                }
-            });
-        }
-
-        // A click or arrow key inside the table changes selected_row.
+        // A click, right-click, or arrow key inside the table changes selected_row.
+        // Sync before building the context menu so `.disabled(...)` reflects the
+        // row that was just right-clicked on the very first frame.
         // Track the identity (PID + creation time, or group name) separately;
         // the stored row index is what keeps the viewport stable on refresh.
         if selected_row != self.proc_selected_row {
@@ -1766,6 +1774,25 @@ impl TaskManagerApp {
             self.detail_selected_row = None;
             self.needs_detail_order = true;
         }
+
+        ui.context_menu(&response.response()).children(|ui| {
+            let has_proc = self.selected_pid.is_some();
+            let has_kill_target = self.has_kill_target();
+            if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+                ctx_action = 1;
+            }
+            ui.menu_separator();
+            if ui.menu_item("结束任务").disabled(!has_kill_target).clicked() {
+                ctx_action = 2;
+            }
+            if ui
+                .menu_item("结束进程树")
+                .disabled(!has_kill_target)
+                .clicked()
+            {
+                ctx_action = 3;
+            }
+        });
         if let Some(gi) = toggle_group {
             if let Some(g) = self.proc_groups.get(gi) {
                 let key = g.key.clone();
@@ -1827,9 +1854,9 @@ impl TaskManagerApp {
             }
         }
 
-        if let Some(action) = self.pending_confirm {
+        if let Some(ref action) = self.pending_confirm {
             let (title, desc, confirm_label): (String, String, &'static str) = match action {
-                ConfirmAction::Kill { pid, tree } => {
+                &ConfirmAction::Kill { pid, tree } => {
                     let name = data
                         .processes
                         .iter()
@@ -1845,6 +1872,30 @@ impl TaskManagerApp {
                         if tree { "结束进程树" } else { "结束任务" }.to_string(),
                         desc,
                         if tree { "结束进程树" } else { "结束进程" },
+                    )
+                }
+                ConfirmAction::KillGroup { key, tree } => {
+                    let mut name = key.as_str();
+                    let mut count = 0usize;
+                    for p in &data.processes {
+                        if same_group_key(&p.name, key) {
+                            if count == 0 {
+                                name = p.name.as_str();
+                            }
+                            count += 1;
+                        }
+                    }
+                    let desc = if count == 0 {
+                        format!("“{name}” 组当前已无运行中的进程。")
+                    } else if *tree {
+                        format!("确定要结束 “{name}” 组的全部 {count} 个进程及其子进程吗？未保存的数据可能会丢失。")
+                    } else {
+                        format!("确定要结束 “{name}” 组的全部 {count} 个进程吗？未保存的数据可能会丢失。")
+                    };
+                    (
+                        if *tree { "结束进程树" } else { "结束任务" }.to_string(),
+                        desc,
+                        if *tree { "结束进程树" } else { "结束进程" },
                     )
                 }
                 ConfirmAction::Shutdown => (
@@ -1866,8 +1917,9 @@ impl TaskManagerApp {
                 .danger()
                 .confirmed();
             if confirmed {
-                self.pending_confirm = None;
-                self.execute_confirm(action, data);
+                if let Some(action) = self.pending_confirm.take() {
+                    self.execute_confirm(action, data);
+                }
             }
         }
 
@@ -1892,7 +1944,7 @@ impl TaskManagerApp {
             });
     }
 
-    fn execute_confirm(&mut self, action: ConfirmAction, _data: &Snapshot) {
+    fn execute_confirm(&mut self, action: ConfirmAction, data: &Snapshot) {
         match action {
             ConfirmAction::Kill { pid, tree } => {
                 let result = if tree {
@@ -1909,6 +1961,39 @@ impl TaskManagerApp {
                         self.request_refresh();
                     }
                     Err(e) => self.notice = Some((e, false)),
+                }
+            }
+            ConfirmAction::KillGroup { key, tree } => {
+                let pids: Vec<u32> = data
+                    .processes
+                    .iter()
+                    .filter(|p| same_group_key(&p.name, &key))
+                    .map(|p| p.pid)
+                    .collect();
+                if pids.is_empty() {
+                    self.notice = Some(("该进程组已退出".to_string(), true));
+                    self.clear_selection();
+                    self.request_refresh();
+                    return;
+                }
+                match sys::ops::terminate_group(&pids, tree) {
+                    Ok(out) if out.failed == 0 => {
+                        self.notice = Some((format!("已结束 {} 个进程", out.killed), true));
+                        if matches!(&self.sel_identity, Some(RowIdentity::Group(k)) if k == &key) {
+                            self.clear_selection();
+                        }
+                        self.request_refresh();
+                    }
+                    Ok(out) => {
+                        self.notice = Some((
+                            format!("已结束 {} 个进程，{} 个失败", out.killed, out.failed),
+                            false,
+                        ));
+                        self.request_refresh();
+                    }
+                    Err(e) => {
+                        self.notice = Some((e, false));
+                    }
                 }
             }
             ConfirmAction::Shutdown => {
@@ -1967,6 +2052,14 @@ fn mem_percent(data: &Snapshot) -> f32 {
         0.0
     } else {
         (data.memory_used as f64 / data.memory_total as f64 * 100.0) as f32
+    }
+}
+
+fn same_group_key(proc_name: &str, group_key: &str) -> bool {
+    if proc_name.is_ascii() && group_key.is_ascii() {
+        proc_name.eq_ignore_ascii_case(group_key)
+    } else {
+        proc_name.to_lowercase() == group_key
     }
 }
 

@@ -1,11 +1,13 @@
 //! Process and power actions. Everything here is invoked from explicit user
 //! actions in the UI (menu items / dialogs), never from the sampler.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, HWND, LPARAM, LUID,
+    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, ERROR_NOT_ALL_ASSIGNED, HANDLE, HWND,
+    LPARAM, LUID,
 };
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
@@ -20,7 +22,8 @@ use windows::Win32::System::Shutdown::{
     SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_APPLICATION, SHUTDOWN_REASON,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_TERMINATE, TerminateProcess,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
 use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -105,6 +108,157 @@ pub fn terminate_tree(pid: u32) -> Result<u32, String> {
         Err(first_err.unwrap_or_else(|| "没有可结束的进程".to_string()))
     } else {
         Ok(count)
+    }
+}
+
+const STILL_ACTIVE: u32 = 259;
+
+/// Outcome of a batch process termination attempt.
+#[derive(Debug, Clone)]
+pub struct BatchKillOutcome {
+    pub killed: u32,
+    pub failed: u32,
+    pub first_error: Option<String>,
+}
+
+fn process_children_map() -> HashMap<u32, Vec<u32>> {
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return children;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                let parent = entry.th32ParentProcessID;
+                if pid != parent {
+                    children.entry(parent).or_default().push(pid);
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    children
+}
+
+fn collect_group_targets_from_map(
+    pids: &[u32],
+    children: Option<&HashMap<u32, Vec<u32>>>,
+) -> Vec<u32> {
+    let mut seen = HashSet::with_capacity(pids.len());
+    let mut targets = Vec::with_capacity(pids.len());
+    let Some(children) = children else {
+        for &pid in pids {
+            if seen.insert(pid) {
+                targets.push(pid);
+            }
+        }
+        return targets;
+    };
+
+    // Iterative post-order DFS so descendants are terminated before parents
+    // without risking stack overflow on deep or cyclic parent links.
+    let mut stack: Vec<(u32, bool)> = Vec::with_capacity(pids.len());
+    for &pid in pids.iter().rev() {
+        stack.push((pid, false));
+    }
+    while let Some((pid, expanded)) = stack.pop() {
+        if expanded {
+            targets.push(pid);
+            continue;
+        }
+        if !seen.insert(pid) {
+            continue;
+        }
+        stack.push((pid, true));
+        if let Some(kids) = children.get(&pid) {
+            for &child in kids.iter().rev() {
+                if !seen.contains(&child) {
+                    stack.push((child, false));
+                }
+            }
+        }
+    }
+    targets
+}
+
+unsafe fn process_has_exited(handle: HANDLE, pid: u32) -> bool {
+    let mut exit_code = 0u32;
+    if unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok() {
+        return exit_code != STILL_ACTIVE;
+    }
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(qh) => {
+            let exited = unsafe { GetExitCodeProcess(qh, &mut exit_code) }.is_ok()
+                && exit_code != STILL_ACTIVE;
+            let _ = unsafe { CloseHandle(qh) };
+            exited
+        }
+        Err(e) => e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+    }
+}
+
+fn terminate_for_group(pid: u32) -> Result<(), String> {
+    unsafe {
+        let h = match OpenProcess(PROCESS_TERMINATE, false, pid) {
+            Ok(h) => h,
+            Err(e) => {
+                if e.code() == ERROR_INVALID_PARAMETER.to_hresult() {
+                    return Ok(());
+                }
+                return Err(format!("打开进程失败：{}", err_text(&e)));
+            }
+        };
+        let res = match TerminateProcess(h, 1) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if process_has_exited(h, pid) {
+                    Ok(())
+                } else {
+                    Err(format!("结束进程失败：{}", err_text(&e)))
+                }
+            }
+        };
+        let _ = CloseHandle(h);
+        res
+    }
+}
+
+/// Force-terminates all `pids` (and their descendants depth-first when `tree`
+/// is true). Sibling/child processes that exit concurrently before the loop
+/// reaches them are counted as `killed`.
+pub fn terminate_group(pids: &[u32], tree: bool) -> Result<BatchKillOutcome, String> {
+    let children = tree.then(process_children_map);
+    let targets = collect_group_targets_from_map(pids, children.as_ref());
+    let mut killed = 0u32;
+    let mut failed = 0u32;
+    let mut first_error: Option<String> = None;
+    for target in targets {
+        match terminate_for_group(target) {
+            Ok(()) => killed += 1,
+            Err(e) => {
+                failed += 1;
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
+        }
+    }
+    if killed == 0 {
+        Err(first_error.unwrap_or_else(|| "没有可结束的进程".to_string()))
+    } else {
+        Ok(BatchKillOutcome {
+            killed,
+            failed,
+            first_error,
+        })
     }
 }
 
@@ -269,3 +423,43 @@ pub fn logoff() -> Result<(), String> {
 // Keep imports that are only used on some Windows SDK versions alive.
 #[allow(dead_code)]
 fn _unused(_: *mut c_void) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_targets_deduplicates_flat() {
+        assert_eq!(
+            collect_group_targets_from_map(&[10, 20, 10, 30, 20], None),
+            vec![10, 20, 30]
+        );
+    }
+
+    #[test]
+    fn collect_targets_tree_orders_children_before_parents() {
+        let mut children = HashMap::new();
+        children.insert(1, vec![2, 3]);
+        children.insert(2, vec![4]);
+        children.insert(3, vec![4]);
+        assert_eq!(
+            collect_group_targets_from_map(&[1, 2, 1], Some(&children)),
+            vec![4, 2, 3, 1]
+        );
+        assert_eq!(
+            collect_group_targets_from_map(&[4, 1], Some(&children)),
+            vec![4, 2, 3, 1]
+        );
+    }
+
+    #[test]
+    fn collect_targets_tree_handles_cycles() {
+        let mut children = HashMap::new();
+        children.insert(1, vec![2]);
+        children.insert(2, vec![1]);
+        assert_eq!(
+            collect_group_targets_from_map(&[1], Some(&children)),
+            vec![2, 1]
+        );
+    }
+}
