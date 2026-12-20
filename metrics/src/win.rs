@@ -42,6 +42,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 
+use crate::perf::PerfCounters;
 use crate::{
     ProcessInfo, ProcessStatus, ServiceInfo, Snapshot, StartupEntry,
 };
@@ -72,6 +73,7 @@ pub struct Sampler {
     cpu_base_mhz: u32,
     user_name: String,
     elevated: bool,
+    perf: PerfCounters,
 }
 
 impl Sampler {
@@ -89,6 +91,7 @@ impl Sampler {
             cpu_base_mhz: read_cpu_base_mhz(),
             user_name: std::env::var("USERNAME").unwrap_or_else(|_| "用户".to_string()),
             elevated: is_elevated(),
+            perf: PerfCounters::new(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Sampler {
         }
 
         self.ticks = self.ticks.wrapping_add(1);
+        let perf = self.perf.sample();
 
         Snapshot {
             cpu_percent,
@@ -222,6 +226,17 @@ impl Sampler {
             processes,
             services: Arc::clone(&self.services),
             startup: Arc::clone(&self.startup),
+            disk_active_percent: perf.disk_active_percent,
+            disk_read_bps: perf.disk_read_bps,
+            disk_write_bps: perf.disk_write_bps,
+            disk_total_bytes: perf.disk_total_bytes,
+            disk_free_bytes: perf.disk_free_bytes,
+            gpu_available: perf.gpu_available,
+            gpu_name: self.perf.gpu_name().to_string(),
+            gpu_util_percent: perf.gpu_util_percent,
+            gpu_dedicated_used: perf.gpu_dedicated_used,
+            gpu_dedicated_total: perf.gpu_dedicated_total,
+            gpu_shared_used: perf.gpu_shared_used,
         }
     }
 

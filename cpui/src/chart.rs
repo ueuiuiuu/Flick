@@ -1,11 +1,47 @@
 //! CPU-drawn line chart (no GPU, no chart crate).
 
-use cpui::{Color, Rect, Sizing, Ui};
+use cpui::{Color, ColorStop, FillRule, GradientShape, Path, Rect, Sizing, Ui};
+
+/// Fills the exact area between the polyline and the baseline with a vertical
+/// fade. Using one polygon (instead of one rectangle per sample) keeps the
+/// tint below the line even where the line slopes.
+fn fill_under_curve(
+    p: &mut cpui::Painter<'_>,
+    data: &[f32],
+    max: f32,
+    color: Color,
+    w: f32,
+    h: f32,
+) {
+    let n = data.len();
+    if n < 2 {
+        return;
+    }
+    let step = w / (n - 1) as f32;
+    let y_of = |v: f32| h - (v.clamp(0.0, max) / max) * (h - 2.0) - 1.0;
+    let mut area = Path::new();
+    area.move_to(0.0, y_of(data[0]));
+    for (i, &v) in data.iter().enumerate().skip(1) {
+        area.line_to(i as f32 * step, y_of(v));
+    }
+    area.line_to(w, h).line_to(0.0, h).close();
+    let stops = [
+        ColorStop::new(color.alpha(0.16), 0.0),
+        ColorStop::new(color.alpha(0.0), 1.0),
+    ];
+    p.fill_path_gradient(
+        &area,
+        FillRule::NonZero,
+        GradientShape::Linear(180.0),
+        &stops,
+        Rect::new(0.0, 0.0, w, h),
+    );
+}
 
 /// Draws `data` as a percentage series on a 0..=`max` vertical scale.
 ///
-/// The area under the curve gets a faint tint (one thin column per sample),
-/// plus the horizontal grid lines and the end-point marker.
+/// The area under the curve gets a faint gradient tint that follows the line,
+/// plus horizontal grid lines and the end-point marker.
 pub fn line_chart(ui: &mut Ui<'_>, data: &[f32], max: f32, color: Color, height: f32) {
     let max = max.max(0.01);
     ui.canvas(Sizing::FILL, height).paint(|p| {
@@ -31,17 +67,7 @@ pub fn line_chart(ui: &mut Ui<'_>, data: &[f32], max: f32, color: Color, height:
         let y_of = |v: f32| h - (v.clamp(0.0, max) / max) * (h - 2.0) - 1.0;
 
         // Faint area under the curve, drawn before the line.
-        if n > 1 {
-            let fill = color.alpha(0.10);
-            for (i, &v) in data.iter().enumerate() {
-                let x = i as f32 * step;
-                let y = y_of(v);
-                p.rect(
-                    Rect::new(x, y, step.max(1.0), (h - y).max(0.0)),
-                    fill,
-                );
-            }
-        }
+        fill_under_curve(p, data, max, color, w, h);
 
         // The line itself.
         let mut prev = (0.0, y_of(first));
@@ -59,5 +85,35 @@ pub fn line_chart(ui: &mut Ui<'_>, data: &[f32], max: f32, color: Color, height:
             3.0,
             color,
         );
+    });
+}
+
+/// Compact chart without grid lines or markers, for the resource tiles.
+///
+/// The canvas is pointer-transparent so clicks on the curve reach the card
+/// (container) that owns the tile instead of being swallowed by the chart.
+pub fn sparkline(ui: &mut Ui<'_>, data: &[f32], max: f32, color: Color, height: f32) {
+    let max = max.max(0.01);
+    ui.canvas(Sizing::FILL, height)
+        .pointer_events_none()
+        .paint(|p| {
+        let (w, h) = p.size();
+        if w <= 2.0 || h <= 2.0 {
+            return;
+        }
+        let Some(&first) = data.first() else {
+            return;
+        };
+        fill_under_curve(p, data, max, color, w, h);
+        let n = data.len();
+        let step = if n > 1 { w / (n - 1) as f32 } else { w };
+        let y_of = |v: f32| h - (v.clamp(0.0, max) / max) * (h - 2.0) - 1.0;
+        let mut prev = (0.0, y_of(first));
+        for (i, &v) in data.iter().enumerate().skip(1) {
+            let x = i as f32 * step;
+            let y = y_of(v);
+            p.line(prev, (x, y), 1.4, color);
+            prev = (x, y);
+        }
     });
 }

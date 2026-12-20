@@ -80,6 +80,23 @@ pub struct Snapshot {
     pub processes: Vec<ProcessInfo>,
     pub services: Arc<Vec<ServiceInfo>>,
     pub startup: Arc<Vec<StartupEntry>>,
+
+    /// All physical disks: 100 - idle time (0..100).
+    pub disk_active_percent: f32,
+    pub disk_read_bps: f64,
+    pub disk_write_bps: f64,
+    /// Capacity of fixed drives (summed).
+    pub disk_total_bytes: u64,
+    pub disk_free_bytes: u64,
+
+    /// GPU usage via Windows performance counters; `gpu_available` is false
+    /// when the system exposes no GPU counters.
+    pub gpu_available: bool,
+    pub gpu_name: String,
+    pub gpu_util_percent: f32,
+    pub gpu_dedicated_used: u64,
+    pub gpu_dedicated_total: u64,
+    pub gpu_shared_used: u64,
 }
 
 #[cfg(target_os = "windows")]
@@ -87,6 +104,8 @@ mod icons;
 #[cfg(target_os = "windows")]
 pub use icons::icon_rgba;
 
+#[cfg(target_os = "windows")]
+mod perf;
 #[cfg(target_os = "windows")]
 mod win;
 #[cfg(target_os = "windows")]
