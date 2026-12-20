@@ -397,8 +397,10 @@ button{ color: inherit; }
 .row-chev svg{ width: 12px; height: 12px; transition: transform .15s ease; }
 .row-chev[aria-expanded="true"] svg{ transform: rotate(90deg); }
 .row-chev-spacer{ flex: none; width: 22px; display: inline-block; }
+.row-chev-spacer.child{ width: 57px; }
 .table-wrap.compact .row-chev{ width: 18px; height: 18px; }
 .table-wrap.compact .row-chev-spacer{ width: 18px; }
+.table-wrap.compact .row-chev-spacer.child{ width: 43px; }
 
 .main-col{ flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pagebar{
@@ -1803,8 +1805,12 @@ button{ color: inherit; }
       const procRow = (p, child) => {
         const sel = !state.selectedGroup && p.pid === state.selectedPid;
         const cells = cols.map((c) => {
-          if (c.key === 'name' && child) {
-            return `<td><div class="name-cell"><span class="row-chev-spacer"></span><span class="picon k-${esc(p.kind)}">${ICON[p.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(p.name)}</span></span></div></td>`;
+          if (c.key === 'name') {
+            const desc = !child && state.detailed ? `<span class="desc">${esc(p.description)}</span>` : '';
+            const spacer = child
+              ? '<span class="row-chev-spacer child"></span>'
+              : '<span class="row-chev-spacer"></span>';
+            return `<td><div class="name-cell">${spacer}<span class="picon k-${esc(p.kind)}">${ICON[p.kind] || ICON.app}</span><span class="pname"><span class="nm">${esc(p.name)}</span>${desc}</span></div></td>`;
           }
           return cellHtml(p, c.key, state.detailed);
         }).join('');
