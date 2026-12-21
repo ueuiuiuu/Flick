@@ -30,11 +30,24 @@ pub struct PerfSample {
     pub gpu_dedicated_used: u64,
     pub gpu_dedicated_total: u64,
     pub gpu_shared_used: u64,
+    pub net_available: bool,
+    pub net_recv_bps: f64,
+    pub net_send_bps: f64,
+    pub net_link_bps: f64,
+    pub net_util_percent: f32,
 }
 
 struct EngineCounter {
     group: usize,
     counter: PDH_HCOUNTER,
+}
+
+struct NetAdapter {
+    name: String,
+    wireless: bool,
+    recv: PDH_HCOUNTER,
+    send: PDH_HCOUNTER,
+    bandwidth: PDH_HCOUNTER,
 }
 
 pub struct PerfCounters {
@@ -46,6 +59,9 @@ pub struct PerfCounters {
     gpu_engine_groups: usize,
     gpu_mem_dedicated: Vec<PDH_HCOUNTER>,
     gpu_mem_shared: Vec<PDH_HCOUNTER>,
+    net: Vec<NetAdapter>,
+    net_name: String,
+    net_wireless: bool,
     gpu_name: String,
     gpu_total: u64,
     ticks: u32,
@@ -64,6 +80,9 @@ impl PerfCounters {
             gpu_engine_groups: 0,
             gpu_mem_dedicated: Vec::new(),
             gpu_mem_shared: Vec::new(),
+            net: Vec::new(),
+            net_name: String::new(),
+            net_wireless: false,
             gpu_name: String::new(),
             gpu_total: 0,
             ticks: 0,
@@ -87,6 +106,7 @@ impl PerfCounters {
                 add_counter(query, "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
             counters.add_gpu_engine();
             counters.add_gpu_memory();
+            counters.add_network();
             // Establish a rate-counter baseline before the first sample.
             unsafe {
                 PdhCollectQueryData(query);
@@ -97,6 +117,65 @@ impl PerfCounters {
 
     pub fn gpu_name(&self) -> &str {
         &self.gpu_name
+    }
+
+    /// Display name of the primary network adapter and whether it is wireless.
+    pub fn net_info(&self) -> (&str, bool) {
+        (&self.net_name, self.net_wireless)
+    }
+
+    fn add_network(&mut self) {
+        let Some(query) = self.query else { return };
+        for adapter in self.net.drain(..) {
+            unsafe {
+                let _ = PdhRemoveCounter(adapter.recv);
+                let _ = PdhRemoveCounter(adapter.send);
+                let _ = PdhRemoveCounter(adapter.bandwidth);
+            }
+        }
+        for instance in enum_instances("Network Interface") {
+            let lower = instance.to_lowercase();
+            if [
+                "isatap",
+                "teredo",
+                "pseudo",
+                "loopback",
+                "wan miniport",
+                "npcap",
+                "wi-fi direct",
+                "wifi direct",
+            ]
+            .iter()
+            .any(|skip| lower.contains(skip))
+            {
+                continue;
+            }
+            let recv = add_counter(
+                query,
+                &format!("\\Network Interface({instance})\\Bytes Received/sec"),
+            );
+            let send = add_counter(
+                query,
+                &format!("\\Network Interface({instance})\\Bytes Sent/sec"),
+            );
+            let bandwidth = add_counter(
+                query,
+                &format!("\\Network Interface({instance})\\Current Bandwidth"),
+            );
+            let (Some(recv), Some(send), Some(bandwidth)) = (recv, send, bandwidth) else {
+                continue;
+            };
+            let wireless = ["wi-fi", "wifi", "wireless", "wlan", "802.11", "无线"]
+                .iter()
+                .any(|key| lower.contains(key));
+            self.net.push(NetAdapter {
+                name: instance,
+                wireless,
+                recv,
+                send,
+                bandwidth,
+            });
+        }
     }
 
     fn add_gpu_engine(&mut self) {
@@ -167,6 +246,7 @@ impl PerfCounters {
             self.add_gpu_engine();
             if self.ticks % 30 == 0 {
                 self.add_gpu_memory();
+                self.add_network();
             }
         }
 
@@ -221,6 +301,43 @@ impl PerfCounters {
         }
         if !self.gpu_mem_dedicated.is_empty() || !self.gpu_mem_shared.is_empty() {
             out.gpu_available = true;
+        }
+
+        // Network: pick one primary adapter — a wireless adapter if there is
+        // one, otherwise the fastest link. That keeps the Wi-Fi page showing a
+        // single coherent link rather than mixing adapters together.
+        let mut best: Option<(usize, bool, f64)> = None;
+        for (index, adapter) in self.net.iter().enumerate() {
+            let bandwidth = counter_value(adapter.bandwidth).unwrap_or(0.0);
+            if bandwidth <= 0.0 {
+                continue;
+            }
+            let wireless = adapter.wireless;
+            let better = match best {
+                None => true,
+                Some((_, best_wireless, best_bandwidth)) => {
+                    (wireless && !best_wireless)
+                        || (wireless == best_wireless && bandwidth > best_bandwidth)
+                }
+            };
+            if better {
+                best = Some((index, wireless, bandwidth));
+            }
+        }
+        if let Some((index, wireless, bandwidth)) = best {
+            let adapter = &self.net[index];
+            let recv = counter_value(adapter.recv).unwrap_or(0.0).max(0.0);
+            let send = counter_value(adapter.send).unwrap_or(0.0).max(0.0);
+            out.net_available = true;
+            out.net_recv_bps = recv;
+            out.net_send_bps = send;
+            out.net_link_bps = bandwidth;
+            out.net_util_percent =
+                ((recv + send) * 8.0 / bandwidth * 100.0).clamp(0.0, 100.0) as f32;
+            if self.net_name != adapter.name {
+                self.net_name = adapter.name.clone();
+            }
+            self.net_wireless = wireless;
         }
         out
     }

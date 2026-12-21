@@ -97,6 +97,15 @@ pub struct Snapshot {
     pub gpu_dedicated_used: u64,
     pub gpu_dedicated_total: u64,
     pub gpu_shared_used: u64,
+
+    /// Primary network adapter (Wi-Fi preferred, otherwise the fastest link).
+    pub net_available: bool,
+    pub net_wireless: bool,
+    pub net_name: String,
+    pub net_recv_bps: f64,
+    pub net_send_bps: f64,
+    pub net_link_bps: f64,
+    pub net_util_percent: f32,
 }
 
 #[cfg(target_os = "windows")]

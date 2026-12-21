@@ -43,6 +43,16 @@ fn main() {
         snap.gpu_dedicated_total as f64 / 1_073_741_824.0,
         snap.gpu_shared_used as f64 / 1_073_741_824.0,
     );
+    println!(
+        "net available={} wireless={} name={:?} util {:.1}%  recv {:.2} Mbps  send {:.2} Mbps  link {:.0} Mbps",
+        snap.net_available,
+        snap.net_wireless,
+        snap.net_name,
+        snap.net_util_percent,
+        snap.net_recv_bps * 8.0 / 1_000_000.0,
+        snap.net_send_bps * 8.0 / 1_000_000.0,
+        snap.net_link_bps / 1_000_000.0,
+    );
     println!();
     let mut procs: Vec<_> = snap.processes.iter().collect();
     procs.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));

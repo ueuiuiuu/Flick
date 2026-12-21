@@ -237,6 +237,13 @@ impl Sampler {
             gpu_dedicated_used: perf.gpu_dedicated_used,
             gpu_dedicated_total: perf.gpu_dedicated_total,
             gpu_shared_used: perf.gpu_shared_used,
+            net_available: perf.net_available,
+            net_wireless: self.perf.net_info().1,
+            net_name: self.perf.net_info().0.to_string(),
+            net_recv_bps: perf.net_recv_bps,
+            net_send_bps: perf.net_send_bps,
+            net_link_bps: perf.net_link_bps,
+            net_util_percent: perf.net_util_percent,
         }
     }
 

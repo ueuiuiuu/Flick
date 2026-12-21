@@ -26,6 +26,7 @@ const CPU_CHART: u32 = 0x2f6fed;
 const MEM_CHART: u32 = 0x7c5cff;
 const DISK_CHART: u32 = 0x2eaa6b;
 const GPU_CHART: u32 = 0xe0862f;
+const NET_CHART: u32 = 0x0891b2;
 
 #[derive(Clone, Copy)]
 enum PerfCard {
@@ -33,15 +34,23 @@ enum PerfCard {
     Memory,
     Disk,
     Gpu,
+    Net,
 }
 
 impl PerfCard {
-    fn title(self) -> &'static str {
+    fn title(self, data: &Snapshot) -> &'static str {
         match self {
             PerfCard::Cpu => "CPU",
             PerfCard::Memory => "内存",
             PerfCard::Disk => "磁盘",
             PerfCard::Gpu => "GPU",
+            PerfCard::Net => {
+                if data.net_wireless {
+                    "Wi-Fi"
+                } else {
+                    "网络"
+                }
+            }
         }
     }
 
@@ -51,6 +60,7 @@ impl PerfCard {
             PerfCard::Memory => IconName::Database,
             PerfCard::Disk => IconName::HardDrive,
             PerfCard::Gpu => IconName::Monitor,
+            PerfCard::Net => IconName::Wifi,
         }
     }
 
@@ -60,6 +70,7 @@ impl PerfCard {
             PerfCard::Memory => MEM_CHART,
             PerfCard::Disk => DISK_CHART,
             PerfCard::Gpu => GPU_CHART,
+            PerfCard::Net => NET_CHART,
         }
     }
 }
@@ -231,6 +242,8 @@ pub struct TaskManagerApp {
     show_memory: bool,
     show_disk: bool,
     show_gpu: bool,
+    show_net: bool,
+    confirm_exit: bool,
 
     shared: Arc<Shared>,
     commands: Option<Sender<SamplerCommand>>,
@@ -264,6 +277,7 @@ pub struct TaskManagerApp {
     mem_hist: [f32; 60],
     disk_hist: [f32; 60],
     gpu_hist: [f32; 60],
+    net_hist: [f32; 60],
     history: Vec<AppHistory>,
     prev_cpu_times: HashMap<(u32, u64), f64>,
     user_rows: Vec<UserRow>,
@@ -303,6 +317,8 @@ impl TaskManagerApp {
             show_memory: prefs.show_memory,
             show_disk: prefs.show_disk,
             show_gpu: prefs.show_gpu,
+            show_net: prefs.show_net,
+            confirm_exit: prefs.confirm_exit,
             shared: Arc::new(Shared {
                 snapshot: Mutex::new(Snapshot::default()),
                 generation: AtomicU64::new(0),
@@ -336,6 +352,7 @@ impl TaskManagerApp {
             mem_hist: [0.0; 60],
             disk_hist: [0.0; 60],
             gpu_hist: [0.0; 60],
+            net_hist: [0.0; 60],
             history: Vec::new(),
             prev_cpu_times: HashMap::new(),
             user_rows: Vec::new(),
@@ -383,11 +400,17 @@ impl TaskManagerApp {
         } else {
             0.0
         };
+        let net = if data.net_available {
+            data.net_util_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         if first {
             self.cpu_hist = [cpu; 60];
             self.mem_hist = [mem_pct; 60];
             self.disk_hist = [disk; 60];
             self.gpu_hist = [gpu; 60];
+            self.net_hist = [net; 60];
         } else {
             self.cpu_hist.copy_within(1.., 0);
             self.cpu_hist[59] = cpu;
@@ -397,6 +420,8 @@ impl TaskManagerApp {
             self.disk_hist[59] = disk;
             self.gpu_hist.copy_within(1.., 0);
             self.gpu_hist[59] = gpu;
+            self.net_hist.copy_within(1.., 0);
+            self.net_hist[59] = net;
         }
 
         // Application history since this run started.
@@ -1245,8 +1270,12 @@ impl TaskManagerApp {
                     }
                     ui.menu_separator();
                     if ui.menu_item("退出管理器").clicked() {
-                        self.pending_confirm = Some(ConfirmAction::Quit);
-                        ui.open_dialog("confirm");
+                        if self.confirm_exit {
+                            self.pending_confirm = Some(ConfirmAction::Quit);
+                            ui.open_dialog("confirm");
+                        } else {
+                            ui.quit();
+                        }
                     }
                 });
                 ui.submenu("选项").children(|ui| {
@@ -1476,34 +1505,66 @@ impl TaskManagerApp {
 
         let (win_w, _) = ui.window_size();
         let sidebar_w = if self.sidebar_collapsed { 0.0 } else { 196.0 };
-        let rail_w = 188.0;
+        let rail_w = 200.0;
         let right_w = (win_w - sidebar_w - 24.0 - rail_w - 12.0).max(0.0);
+        let all_on = self.show_cpu
+            && self.show_memory
+            && self.show_disk
+            && self.show_gpu
+            && self.show_net;
+        let all_off = !(self.show_cpu
+            || self.show_memory
+            || self.show_disk
+            || self.show_gpu
+            || self.show_net);
 
         ui.row().w_fill().h_fill().gap(12.0).children(|ui| {
             // 左侧资源列表：小卡片兼作选择器，点击切换该资源是否在主区域显示。
             ui.column().w(rail_w).h_fill().gap(8.0).children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
+                ui.row().w_fill().items_center().gap(4.0).children(|ui| {
                     ui.text("资源").text_sm().muted();
                     ui.spacer();
-                    if !(self.show_cpu && self.show_memory && self.show_disk && self.show_gpu) {
-                        if ui.button("全部显示").ghost().small().clicked() {
-                            self.show_cpu = true;
-                            self.show_memory = true;
-                            self.show_disk = true;
-                            self.show_gpu = true;
-                            save_settings(self.prefs());
-                        }
+                    // 两个按钮始终可见，仅在已全部显示/全部取消时禁用，
+                    // 避免点击后按钮文字突然消失。
+                    if ui
+                        .button("全部显示")
+                        .ghost()
+                        .small()
+                        .disabled(all_on)
+                        .clicked()
+                    {
+                        self.show_cpu = true;
+                        self.show_memory = true;
+                        self.show_disk = true;
+                        self.show_gpu = true;
+                        self.show_net = true;
+                        save_settings(self.prefs());
+                    }
+                    if ui
+                        .button("全部取消")
+                        .ghost()
+                        .small()
+                        .disabled(all_off)
+                        .clicked()
+                    {
+                        self.show_cpu = false;
+                        self.show_memory = false;
+                        self.show_disk = false;
+                        self.show_gpu = false;
+                        self.show_net = false;
+                        save_settings(self.prefs());
                     }
                 });
                 self.perf_tile(ui, data, PerfCard::Cpu);
                 self.perf_tile(ui, data, PerfCard::Memory);
                 self.perf_tile(ui, data, PerfCard::Disk);
                 self.perf_tile(ui, data, PerfCard::Gpu);
+                self.perf_tile(ui, data, PerfCard::Net);
             });
 
             // 右侧：只显示在资源列表里选中的资源。
             ui.column().w_fill().h_fill().gap(12.0).children(|ui| {
-                let mut cards = [PerfCard::Cpu; 4];
+                let mut cards = [PerfCard::Cpu; 5];
                 let mut count = 0usize;
                 if self.show_cpu {
                     cards[count] = PerfCard::Cpu;
@@ -1521,24 +1582,41 @@ impl TaskManagerApp {
                     cards[count] = PerfCard::Gpu;
                     count += 1;
                 }
+                if self.show_net {
+                    cards[count] = PerfCard::Net;
+                    count += 1;
+                }
                 if count == 0 {
-                    ui.spacer();
-                    ui.text("点击左侧资源卡片，选择要显示的内容（可多选）。")
-                        .text_sm()
-                        .muted();
-                    ui.spacer();
+                    // 水平、垂直都居中显示提示。
+                    ui.column()
+                        .w_fill()
+                        .h_fill()
+                        .items_center()
+                        .children(|ui| {
+                            ui.spacer();
+                            ui.text("点击左侧资源卡片，选择要显示的内容（可多选）。")
+                                .text_sm()
+                                .muted();
+                            ui.spacer();
+                        });
                     return;
                 }
                 let per_row = if right_w >= 620.0 { 2 } else { 1 };
                 let rows_count = count.div_ceil(per_row);
                 let chart_h = if rows_count >= 2 { 84.0 } else { 180.0 };
-                for chunk in cards[..count].chunks(per_row) {
-                    ui.row().w_fill().h_fill().gap(12.0).children(|ui| {
-                        for &card in chunk {
-                            self.perf_card(ui, data, card, chart_h);
-                        }
-                    });
-                }
+                // Fixed card height gives the scroll area a real content height:
+                // with all five sections shown the last row falls below the
+                // viewport and the right pane scrolls vertically.
+                let card_h = chart_h + 174.0;
+                ui.scroll().w_fill().h_fill().gap(12.0).children(|ui| {
+                    for chunk in cards[..count].chunks(per_row) {
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            for &card in chunk {
+                                self.perf_card(ui, data, card, chart_h, card_h);
+                            }
+                        });
+                    }
+                });
             });
         });
     }
@@ -1551,6 +1629,7 @@ impl TaskManagerApp {
             PerfCard::Memory => self.show_memory,
             PerfCard::Disk => self.show_disk,
             PerfCard::Gpu => self.show_gpu,
+            PerfCard::Net => self.show_net,
         };
         let t = ui.theme();
         // Quiet selection: neutral card with a 1px accent ring. Hovering
@@ -1565,6 +1644,7 @@ impl TaskManagerApp {
             PerfCard::Memory => &self.mem_hist,
             PerfCard::Disk => &self.disk_hist,
             PerfCard::Gpu => &self.gpu_hist,
+            PerfCard::Net => &self.net_hist,
         };
         let color = Color::hex(card.color());
         let (_, resp) = ui
@@ -1588,7 +1668,7 @@ impl TaskManagerApp {
                     .children(|ui| {
                         ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                             ui.icon(card.icon());
-                            ui.text(card.title()).font_bold();
+                            ui.text(card.title(data)).font_bold();
                             ui.spacer();
                             match card {
                                 PerfCard::Cpu => {
@@ -1607,6 +1687,17 @@ impl TaskManagerApp {
                                     if data.gpu_available {
                                         ui.text(format_args!("{:.0}%", data.gpu_util_percent))
                                             .font_bold()
+                                    } else {
+                                        ui.text("—").font_bold()
+                                    }
+                                }
+                                PerfCard::Net => {
+                                    if data.net_available {
+                                        ui.text(format_args!(
+                                            "{:.0}%",
+                                            data.net_util_percent
+                                        ))
+                                        .font_bold()
                                     } else {
                                         ui.text("—").font_bold()
                                     }
@@ -1646,6 +1737,13 @@ impl TaskManagerApp {
                                     ui.text(&data.gpu_name).text_sm().muted().truncate();
                                 }
                             }
+                            PerfCard::Net => {
+                                if data.net_name.is_empty() {
+                                    ui.text("未检测到网络适配器").text_sm().muted().truncate();
+                                } else {
+                                    ui.text(&data.net_name).text_sm().muted().truncate();
+                                }
+                            }
                         };
                     });
             });
@@ -1655,20 +1753,29 @@ impl TaskManagerApp {
                 PerfCard::Memory => self.show_memory = !self.show_memory,
                 PerfCard::Disk => self.show_disk = !self.show_disk,
                 PerfCard::Gpu => self.show_gpu = !self.show_gpu,
+                PerfCard::Net => self.show_net = !self.show_net,
             }
             save_settings(self.prefs());
         }
     }
 
-    fn perf_card(&mut self, ui: &mut Ui<'_>, data: &Snapshot, card: PerfCard, chart_h: f32) {
+    fn perf_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        data: &Snapshot,
+        card: PerfCard,
+        chart_h: f32,
+        card_h: f32,
+    ) {
         let surface = ui.theme().surface;
         let cpu_hist = &self.cpu_hist;
         let mem_hist = &self.mem_hist;
         let disk_hist = &self.disk_hist;
         let gpu_hist = &self.gpu_hist;
+        let net_hist = &self.net_hist;
         ui.column()
             .w_fill()
-            .h_fill()
+            .h(card_h)
             .p(14.0)
             .gap(6.0)
             .bg(surface)
@@ -1861,6 +1968,77 @@ impl TaskManagerApp {
                         });
                     }
                 }
+                PerfCard::Net => {
+                    let util = data.net_util_percent;
+                    let recv_mbps = data.net_recv_bps * 8.0 / 1_000_000.0;
+                    let send_mbps = data.net_send_bps * 8.0 / 1_000_000.0;
+                    let link_bps = data.net_link_bps;
+                    let title = if data.net_wireless { "Wi-Fi" } else { "网络" };
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).min_w(0.0).children(|ui| {
+                            ui.text(title).font_bold();
+                            if data.net_name.is_empty() {
+                                ui.text("网络适配器").text_sm().muted();
+                            } else {
+                                ui.text(&data.net_name).text_sm().muted().truncate();
+                            }
+                        });
+                        ui.spacer();
+                        if data.net_available {
+                            ui.text(format_args!("{util:.0}%")).font_bold();
+                        } else {
+                            ui.text("—").font_bold();
+                        }
+                    });
+                    if !data.net_available {
+                        ui.empty("未检测到网络适配器或网络性能计数器。");
+                    } else {
+                        tm_cpui::chart::line_chart(
+                            ui,
+                            net_hist,
+                            100.0,
+                            Color::hex(NET_CHART),
+                            chart_h,
+                        );
+                        ui.row().w_fill().children(|ui| {
+                            ui.text("60 秒前").text_sm().muted();
+                            ui.spacer();
+                            ui.text("现在").text_sm().muted();
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(ui, "发送", format_args!("{send_mbps:.2} Mbps"));
+                            stat_pair(ui, "接收", format_args!("{recv_mbps:.2} Mbps"));
+                            if link_bps >= 1_000_000_000.0 {
+                                stat_pair(
+                                    ui,
+                                    "链路速度",
+                                    format_args!("{:.1} Gbps", link_bps / 1_000_000_000.0),
+                                );
+                            } else {
+                                stat_pair(
+                                    ui,
+                                    "链路速度",
+                                    format_args!("{:.0} Mbps", link_bps / 1_000_000.0),
+                                );
+                            }
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(
+                                ui,
+                                "适配器",
+                                format_args!(
+                                    "{}",
+                                    if data.net_name.is_empty() {
+                                        title
+                                    } else {
+                                        data.net_name.as_str()
+                                    }
+                                ),
+                            );
+                            stat_pair(ui, "利用率", format_args!("{util:.0}%"));
+                        });
+                    }
+                }
             });
     }
 
@@ -2025,6 +2203,8 @@ impl TaskManagerApp {
             show_memory: self.show_memory,
             show_disk: self.show_disk,
             show_gpu: self.show_gpu,
+            show_net: self.show_net,
+            confirm_exit: self.confirm_exit,
         }
     }
 
@@ -2078,6 +2258,43 @@ impl TaskManagerApp {
                     if changed {
                         ui.set_appearance(self.appearance);
                         save_settings(self.prefs());
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("退出前确认").font_bold();
+                        ui.text("点击右上角关闭或选择“退出管理器”时先弹出确认框；默认关闭")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    if ui.checkbox(&mut self.confirm_exit, "开启").changed() {
+                        save_settings(self.prefs());
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("恢复默认设置").font_bold();
+                        ui.text("刷新频率、外观、性能页显示内容与退出确认都恢复为初始值")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    if ui.button("恢复默认").clicked() {
+                        self.refresh_ms = 1000;
+                        self.appearance = Appearance::System;
+                        self.show_cpu = true;
+                        self.show_memory = true;
+                        self.show_disk = true;
+                        self.show_gpu = true;
+                        self.show_net = true;
+                        self.confirm_exit = false;
+                        if let Some(tx) = &self.commands {
+                            let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                        }
+                        ui.set_appearance(self.appearance);
+                        save_settings(self.prefs());
+                        self.notice = Some(("已恢复默认设置".to_string(), true));
                     }
                 });
             });
@@ -2554,6 +2771,7 @@ impl TaskManagerApp {
                 .alert_dialog("confirm", title)
                 .description(desc)
                 .confirm(confirm_label)
+                .cancel("取消")
                 .danger()
                 .confirmed();
             if confirmed {
@@ -2680,7 +2898,7 @@ impl App for TaskManagerApp {
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
-        if self.quit_confirmed {
+        if self.quit_confirmed || !self.confirm_exit {
             return true;
         }
         self.request_quit_confirm = true;
@@ -2722,6 +2940,8 @@ struct Prefs {
     show_memory: bool,
     show_disk: bool,
     show_gpu: bool,
+    show_net: bool,
+    confirm_exit: bool,
 }
 
 impl Default for Prefs {
@@ -2733,6 +2953,8 @@ impl Default for Prefs {
             show_memory: true,
             show_disk: true,
             show_gpu: true,
+            show_net: true,
+            confirm_exit: false,
         }
     }
 }
@@ -2786,6 +3008,8 @@ fn load_settings() -> Prefs {
             "perf_memory" => prefs.show_memory = value != "0",
             "perf_disk" => prefs.show_disk = value != "0",
             "perf_gpu" => prefs.show_gpu = value != "0",
+            "perf_net" => prefs.show_net = value != "0",
+            "confirm_exit" => prefs.confirm_exit = value != "0",
             _ => {}
         }
     }
@@ -2800,13 +3024,15 @@ fn save_settings(prefs: Prefs) {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "refresh_ms={}\nappearance={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\n",
+        "refresh_ms={}\nappearance={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
         prefs.refresh_ms,
         appearance_key(prefs.appearance),
         prefs.show_cpu as u8,
         prefs.show_memory as u8,
         prefs.show_disk as u8,
         prefs.show_gpu as u8,
+        prefs.show_net as u8,
+        prefs.confirm_exit as u8,
     );
     let _ = std::fs::write(path, body);
 }
