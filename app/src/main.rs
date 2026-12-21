@@ -2,6 +2,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod i18n;
+mod i18n_data;
+mod i18n_en;
+mod shortcuts;
 
 use cpui::Options;
 

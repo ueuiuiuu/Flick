@@ -1,5 +1,7 @@
 //! Navigation model + sidebar, mirroring the Win11-style task manager layout.
 
+use std::borrow::Cow;
+
 use cpui::{IconName, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +55,8 @@ impl Page {
 }
 
 /// The left navigation rail. `page` is updated in place when the user clicks.
-pub fn sidebar(ui: &mut Ui<'_>, page: &mut Page) {
+/// `text` lets the host application localize the built-in labels at runtime.
+pub fn sidebar(ui: &mut Ui<'_>, page: &mut Page, text: impl Fn(&'static str) -> Cow<'static, str>) {
     let t = ui.theme();
     let bg = t.background.mix(t.foreground, 0.03);
     ui.column()
@@ -65,12 +68,16 @@ pub fn sidebar(ui: &mut Ui<'_>, page: &mut Page) {
         .bordered()
         .children(|ui| {
             for p in Page::ALL {
-                ui.sidebar_item(page, p, p.title()).icon(p.icon());
+                ui.sidebar_item(page, p, text(p.title())).icon(p.icon());
             }
             ui.spacer();
             // Icon-only gear at the bottom start, like the Windows 11 task manager.
             let active = *page == Page::Settings;
-            let mut gear = ui.button("设置").icon(IconName::Settings).icon_only().tooltip("设置");
+            let mut gear = ui
+                .button(text("设置"))
+                .icon(IconName::Settings)
+                .icon_only()
+                .tooltip(text("设置"));
             // Keep the gear quiet: outline when active, ghost otherwise (no blue fill).
             gear = if active { gear.outline() } else { gear.ghost() };
             if gear.clicked() {

@@ -14,12 +14,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::i18n::{Language, tr, tr_fmt, tr_user_column};
+use crate::shortcuts::{ActionId, ShortcutBindings, shortcut_allowed};
 use cpui::{
-    Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Side, Shortcut, Sort,
+    Align, App, AppControl, Appearance, Bitmap, Color, IconName, Key, Shortcut, Side, Sort,
     TableColumn, Ui, Waker, Window,
 };
-use tm_cpui::widgets::{gb, mb, stat_card, stat_pair};
 use tm_cpui::Page;
+use tm_cpui::widgets::{gb, mb, stat_card, stat_pair};
 use tm_metrics::{self as sys, ProcessInfo, Snapshot};
 
 const CPU_CHART: u32 = 0x2f6fed;
@@ -87,11 +89,19 @@ struct Shared {
 enum SamplerCommand {
     Refresh,
     SetInterval(u64),
+    SetPaused(bool),
 }
 
-fn apply_command(command: SamplerCommand, interval_ms: &mut u64) {
-    if let SamplerCommand::SetInterval(ms) = command {
-        *interval_ms = ms.clamp(250, 60_000);
+fn apply_command(
+    command: SamplerCommand,
+    interval_ms: &mut u64,
+    paused: &mut bool,
+    force: &mut bool,
+) {
+    match command {
+        SamplerCommand::SetInterval(ms) => *interval_ms = ms.clamp(250, 60_000),
+        SamplerCommand::SetPaused(value) => *paused = value,
+        SamplerCommand::Refresh => *force = true,
     }
 }
 
@@ -103,22 +113,40 @@ fn sampler_loop(
 ) {
     let mut sampler = sys::Sampler::new();
     let mut interval_ms = initial_interval_ms.clamp(250, 60_000);
+    let mut paused = false;
+    let mut force = false;
     loop {
-        let snapshot = sampler.sample();
-        if let Ok(mut current) = shared.snapshot.lock() {
-            *current = snapshot;
-            shared.generation.fetch_add(1, AtomicOrdering::Release);
-        }
-        waker.wake();
-        match rx.recv_timeout(Duration::from_millis(interval_ms)) {
-            Ok(command) => {
-                apply_command(command, &mut interval_ms);
-                while let Ok(command) = rx.try_recv() {
-                    apply_command(command, &mut interval_ms);
-                }
+        if !paused || force {
+            force = false;
+            let snapshot = sampler.sample();
+            if let Ok(mut current) = shared.snapshot.lock() {
+                *current = snapshot;
+                shared.generation.fetch_add(1, AtomicOrdering::Release);
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            waker.wake();
+        }
+
+        if paused {
+            match rx.recv() {
+                Ok(command) => {
+                    apply_command(command, &mut interval_ms, &mut paused, &mut force);
+                    while let Ok(command) = rx.try_recv() {
+                        apply_command(command, &mut interval_ms, &mut paused, &mut force);
+                    }
+                }
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv_timeout(Duration::from_millis(interval_ms)) {
+                Ok(command) => {
+                    apply_command(command, &mut interval_ms, &mut paused, &mut force);
+                    while let Ok(command) = rx.try_recv() {
+                        apply_command(command, &mut interval_ms, &mut paused, &mut force);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     }
 }
@@ -235,8 +263,13 @@ pub struct TaskManagerApp {
     task_input: String,
     task_elevated: bool,
     refresh_ms: u64,
+    paused: bool,
     appearance: Appearance,
     appearance_applied: bool,
+    language: Language,
+    shortcuts: ShortcutBindings,
+    recording_shortcut: Option<ActionId>,
+    focus_search: bool,
     // 性能页显示哪些硬件资源（持久化到设置文件）
     show_cpu: bool,
     show_memory: bool,
@@ -302,6 +335,7 @@ impl TaskManagerApp {
             _ => Page::Processes,
         };
         let prefs = load_settings();
+        crate::i18n::set_language(prefs.language);
         TaskManagerApp {
             page,
             sidebar_collapsed: false,
@@ -311,8 +345,13 @@ impl TaskManagerApp {
             task_input: String::new(),
             task_elevated: false,
             refresh_ms: prefs.refresh_ms,
+            paused: false,
             appearance: prefs.appearance,
             appearance_applied: false,
+            language: prefs.language,
+            shortcuts: prefs.shortcuts,
+            recording_shortcut: None,
+            focus_search: false,
             show_cpu: prefs.show_cpu,
             show_memory: prefs.show_memory,
             show_disk: prefs.show_disk,
@@ -383,6 +422,159 @@ impl TaskManagerApp {
         if let Some(tx) = &self.commands {
             let _ = tx.send(SamplerCommand::Refresh);
         }
+    }
+
+    fn shortcut_text(&self, action: ActionId) -> String {
+        self.shortcuts
+            .get(action)
+            .map(|shortcut| shortcut.to_string())
+            .unwrap_or_else(|| tr("未设置").into_owned())
+    }
+
+    fn navigate_to(&mut self, page: Page) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.filter.clear();
+        self.needs_proc_order = true;
+        self.needs_detail_order = true;
+        self.needs_aux_filter = true;
+        self.recording_shortcut = None;
+    }
+
+    fn toggle_pause(&mut self, ui: &mut Ui<'_>) {
+        self.paused = !self.paused;
+        if let Some(tx) = &self.commands {
+            let _ = tx.send(SamplerCommand::SetPaused(self.paused));
+        }
+        self.notice = Some((
+            if self.paused {
+                "已暂停自动采样".to_string()
+            } else {
+                "已继续自动采样".to_string()
+            },
+            true,
+        ));
+        ui.request_repaint();
+    }
+
+    fn perform_action(&mut self, action: ActionId, ui: &mut Ui<'_>) {
+        match action {
+            ActionId::PageProcesses => self.navigate_to(Page::Processes),
+            ActionId::PagePerformance => self.navigate_to(Page::Performance),
+            ActionId::PageHistory => self.navigate_to(Page::History),
+            ActionId::PageStartup => self.navigate_to(Page::Startup),
+            ActionId::PageUsers => self.navigate_to(Page::Users),
+            ActionId::PageDetails => self.navigate_to(Page::Details),
+            ActionId::PageServices => self.navigate_to(Page::Services),
+            ActionId::PageSettings => self.navigate_to(Page::Settings),
+            ActionId::FocusSearch => {
+                if matches!(self.page, Page::Performance | Page::Settings) {
+                    self.navigate_to(Page::Processes);
+                }
+                self.focus_search = true;
+            }
+            ActionId::Refresh => {
+                self.request_refresh();
+                self.notice = Some(("正在刷新…".to_string(), true));
+            }
+            ActionId::NewTask => {
+                self.task_input.clear();
+                self.task_elevated = false;
+                ui.open_dialog("new-task");
+            }
+            ActionId::TogglePause => self.toggle_pause(ui),
+            ActionId::ToggleAlwaysOnTop => {
+                self.always_on_top = !self.always_on_top;
+                ui.set_always_on_top(self.always_on_top);
+                self.notice = Some((
+                    if self.always_on_top {
+                        "窗口已置顶".to_string()
+                    } else {
+                        "已取消窗口置顶".to_string()
+                    },
+                    true,
+                ));
+            }
+            ActionId::ToggleDense => {
+                let detailed = !self.detailed;
+                self.set_view(detailed);
+                self.notice = Some((
+                    if detailed {
+                        "已切换到详细列表".to_string()
+                    } else {
+                        "已切换到小图标视图".to_string()
+                    },
+                    true,
+                ));
+            }
+            ActionId::ToggleSidebar => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                ui.request_repaint();
+            }
+            ActionId::About => ui.open_dialog("about"),
+            ActionId::Quit => {
+                if self.confirm_exit {
+                    self.pending_confirm = Some(ConfirmAction::Quit);
+                    ui.open_dialog("confirm");
+                } else {
+                    ui.quit();
+                }
+            }
+        }
+        ui.request_repaint();
+    }
+
+    fn capture_shortcut(&mut self, ui: &mut Ui<'_>) {
+        let Some(action) = self.recording_shortcut else {
+            return;
+        };
+        let pressed = ui.input().shortcuts.clone();
+        if pressed.is_empty() {
+            return;
+        }
+        if pressed
+            .iter()
+            .any(|shortcut| *shortcut == Shortcut::new(Key::Escape))
+        {
+            self.recording_shortcut = None;
+            self.notice = Some(("已取消快捷键录制".to_string(), true));
+            ui.request_repaint();
+            return;
+        }
+        if pressed.iter().any(|shortcut| {
+            *shortcut == Shortcut::new(Key::Delete) || *shortcut == Shortcut::new(Key::Backspace)
+        }) {
+            self.shortcuts.set(action, None);
+            self.recording_shortcut = None;
+            save_settings(self.prefs());
+            self.notice = Some((format!("已清除“{}”的快捷键", action.label()), true));
+            ui.request_repaint();
+            return;
+        }
+
+        let Some(shortcut) = pressed.first().copied() else {
+            return;
+        };
+        if let Err(reason) = shortcut_allowed(shortcut) {
+            self.notice = Some((reason.to_string(), false));
+            ui.request_repaint();
+            return;
+        }
+        if let Some(other) = self.shortcuts.conflict(action, shortcut) {
+            self.notice = Some((
+                format!("快捷键 {} 已被“{}”占用", shortcut, other.label()),
+                false,
+            ));
+            ui.request_repaint();
+            return;
+        }
+        self.shortcuts.set(action, Some(shortcut));
+        self.recording_shortcut = None;
+        save_settings(self.prefs());
+        self.notice = Some((format!("已将“{}”设置为 {}", action.label(), shortcut), true));
+        ui.request_repaint();
     }
 
     /// Folds a new snapshot into derived state that lives on the app side.
@@ -471,7 +663,11 @@ impl TaskManagerApp {
         // Users grouped from their processes.
         self.user_rows.clear();
         for p in &data.processes {
-            let name = if p.user.is_empty() { "—" } else { p.user.as_str() };
+            let name = if p.user.is_empty() {
+                "—"
+            } else {
+                p.user.as_str()
+            };
             match self.user_rows.iter_mut().find(|u| u.name == name) {
                 Some(row) => {
                     row.cpu += p.cpu_percent;
@@ -502,7 +698,11 @@ impl TaskManagerApp {
 
         self.services_view.clear();
         for (i, s) in data.services.iter().enumerate() {
-            let status = if s.running { "正在运行" } else { "已停止" };
+            let status = if s.running {
+                "正在运行"
+            } else {
+                "已停止"
+            };
             if empty
                 || contains_ci(&s.name, q)
                 || contains_ci(&s.service_name, q)
@@ -670,8 +870,8 @@ impl TaskManagerApp {
         for p in &data.processes {
             let key = icon_key(p);
             if !self.icons.contains_key(key) {
-                let bitmap = sys::icon_rgba(key)
-                    .and_then(|(w, h, rgba)| Bitmap::from_rgba(w, h, rgba));
+                let bitmap =
+                    sys::icon_rgba(key).and_then(|(w, h, rgba)| Bitmap::from_rgba(w, h, rgba));
                 self.icons.insert(key.to_string(), bitmap);
             }
         }
@@ -868,28 +1068,28 @@ impl TaskManagerApp {
         if !self.appearance_applied {
             // Apply the persisted appearance before the first frame is painted.
             ui.set_appearance(self.appearance);
+            ui.set_locale(self.language.locale());
+            ui.set_title(tr("任务管理器"));
             self.appearance_applied = true;
         }
-        let f5 = ui.key_pressed(Key::F5);
-        let ctrl_n = ui
-            .input()
-            .shortcuts
-            .iter()
-            .any(|s| *s == Shortcut::command('n'));
         let modal_open = ui.is_dialog_open("new-task")
             || ui.is_dialog_open("confirm")
             || ui.is_dialog_open("about");
-        if f5 && !modal_open {
-            self.request_refresh();
-            self.notice = Some(("正在刷新…".to_string(), true));
-        }
-        if ctrl_n && !modal_open {
-            self.task_input.clear();
-            self.task_elevated = false;
-            ui.open_dialog("new-task");
+        let capturing = self.recording_shortcut.is_some();
+        if !modal_open && capturing {
+            self.capture_shortcut(ui);
+        } else if !modal_open {
+            let pressed = ui.input().shortcuts.clone();
+            if let Some(action) = ActionId::ALL.into_iter().find(|action| {
+                self.shortcuts
+                    .get(*action)
+                    .is_some_and(|shortcut| pressed.contains(&shortcut))
+            }) {
+                self.perform_action(action, ui);
+            }
         }
         // Esc clears the selection so live sorting can resume.
-        if !modal_open && self.sel_identity.is_some() && ui.key_pressed(Key::Escape) {
+        if !modal_open && !capturing && self.sel_identity.is_some() && ui.key_pressed(Key::Escape) {
             self.clear_selection();
             self.needs_proc_order = true;
             self.needs_detail_order = true;
@@ -919,7 +1119,7 @@ impl TaskManagerApp {
             ui.row().w(win_w).h(main_h).gap(0.0).children(|ui| {
                 let page_before = self.page;
                 if !self.sidebar_collapsed {
-                    tm_cpui::nav::sidebar(ui, &mut self.page);
+                    tm_cpui::nav::sidebar(ui, &mut self.page, tr);
                 }
                 if self.page != page_before {
                     // A query typed on one page should not silently hide rows
@@ -964,9 +1164,9 @@ impl TaskManagerApp {
 
         if let Some((message, ok)) = self.notice.take() {
             if ok {
-                ui.toast(message).success();
+                ui.toast(tr_fmt(message)).success();
             } else {
-                ui.toast(message).danger();
+                ui.toast(tr_fmt(message)).danger();
             }
         }
     }
@@ -993,47 +1193,58 @@ impl TaskManagerApp {
                     IconName::SidebarCollapsed
                 };
                 let tip = if self.sidebar_collapsed {
-                    "展开侧栏"
+                    tr("展开侧栏")
                 } else {
-                    "收起侧栏"
+                    tr("收起侧栏")
                 };
                 if ui
-                    .button("侧栏")
+                    .button(tr("侧栏"))
                     .icon(toggle_icon)
                     .icon_only()
                     .ghost()
                     .small()
-                    .tooltip(tip)
+                    .tooltip(format_args!(
+                        "{} ({})",
+                        tip,
+                        self.shortcut_text(ActionId::ToggleSidebar)
+                    ))
                     .clicked()
                 {
                     self.sidebar_collapsed = !self.sidebar_collapsed;
                 }
 
                 ui.icon(IconName::Layers);
-                ui.text("任务管理器").font_bold();
+                ui.text(tr("任务管理器")).font_bold();
                 ui.text("|").text_sm().muted();
-                ui.text(self.page.title()).font_bold();
+                ui.text(tr(self.page.title())).font_bold();
                 // At the minimum width the subtitle would crowd the actions.
-                if win_w >= 1020.0 {
+                if win_w >= 1100.0 {
                     self.page_subtitle(ui, data);
                 }
                 ui.spacer();
 
                 // 除性能与设置外，每个列表页都有自己的搜索框。
                 let placeholder = match self.page {
-                    Page::Processes | Page::Details => Some("搜索名称、PID 或用户"),
-                    Page::History => Some("搜索应用名称"),
-                    Page::Startup => Some("搜索启动项、位置或命令"),
-                    Page::Users => Some("搜索用户"),
-                    Page::Services => Some("搜索服务名称、服务名或状态"),
+                    Page::Processes | Page::Details => Some(tr("搜索名称、PID 或用户")),
+                    Page::History => Some(tr("搜索应用名称")),
+                    Page::Startup => Some(tr("搜索启动项、位置或命令")),
+                    Page::Users => Some(tr("搜索用户")),
+                    Page::Services => Some(tr("搜索服务名称、服务名或状态")),
                     Page::Performance | Page::Settings => None,
                 };
                 if let Some(placeholder) = placeholder {
-                    let changed = ui
+                    let response = ui
                         .text_input(&mut self.filter)
                         .placeholder(placeholder)
+                        .icon(IconName::Search)
                         .w(220.0)
-                        .changed();
+                        .response();
+                    if self.focus_search {
+                        ui.focus(&response);
+                        self.focus_search = false;
+                        ui.request_repaint();
+                    }
+                    let changed = response.changed();
                     if changed {
                         self.needs_proc_order = true;
                         self.needs_detail_order = true;
@@ -1048,10 +1259,14 @@ impl TaskManagerApp {
                 // 进程页右上角：运行新任务
                 if self.page == Page::Processes
                     && ui
-                        .button("运行新任务")
+                        .button(tr("运行新任务"))
                         .icon(IconName::Plus)
                         .small()
-                        .tooltip("运行新任务 (Ctrl+N)")
+                        .tooltip(format_args!(
+                            "{} ({})",
+                            tr("运行新任务"),
+                            self.shortcut_text(ActionId::NewTask)
+                        ))
                         .clicked()
                 {
                     self.task_input.clear();
@@ -1059,12 +1274,40 @@ impl TaskManagerApp {
                     ui.open_dialog("new-task");
                 }
 
+                let pause_label = if self.paused {
+                    tr("继续")
+                } else {
+                    tr("暂停")
+                };
                 if ui
-                    .button("刷新")
+                    .button(pause_label.clone())
+                    .icon(if self.paused {
+                        IconName::Play
+                    } else {
+                        IconName::Pause
+                    })
+                    .ghost()
+                    .small()
+                    .tooltip(format_args!(
+                        "{} ({})",
+                        pause_label,
+                        self.shortcut_text(ActionId::TogglePause)
+                    ))
+                    .clicked()
+                {
+                    self.perform_action(ActionId::TogglePause, ui);
+                }
+
+                if ui
+                    .button(tr("刷新"))
                     .icon(IconName::Refresh)
                     .ghost()
                     .small()
-                    .tooltip("立即刷新 (F5)")
+                    .tooltip(format_args!(
+                        "{} ({})",
+                        tr("立即刷新"),
+                        self.shortcut_text(ActionId::Refresh)
+                    ))
                     .clicked()
                 {
                     self.request_refresh();
@@ -1074,12 +1317,12 @@ impl TaskManagerApp {
                 // 自绘标题栏的窗口按钮
                 ui.text("").w(4.0);
                 if ui
-                    .button("最小化")
+                    .button(tr("最小化"))
                     .icon(IconName::Minus)
                     .icon_only()
                     .ghost()
                     .small()
-                    .tooltip("最小化")
+                    .tooltip(tr("最小化"))
                     .tab_stop(false)
                     .clicked()
                 {
@@ -1087,7 +1330,7 @@ impl TaskManagerApp {
                 }
                 let maximized = ui.window_maximized();
                 let max_button = ui
-                    .button("最大化")
+                    .button(tr("最大化"))
                     .icon(if maximized {
                         IconName::WindowRestore
                     } else {
@@ -1096,17 +1339,21 @@ impl TaskManagerApp {
                     .icon_only()
                     .ghost()
                     .small()
-                    .tooltip(if maximized { "还原" } else { "最大化" });
+                    .tooltip(if maximized {
+                        tr("还原")
+                    } else {
+                        tr("最大化")
+                    });
                 if max_button.tab_stop(false).maximize_button().clicked() {
                     ui.set_window_maximized(!maximized);
                 }
                 if ui
-                    .button("关闭")
+                    .button(tr("关闭"))
                     .icon(IconName::Close)
                     .icon_only()
                     .ghost()
                     .small()
-                    .tooltip("关闭")
+                    .tooltip(tr("关闭"))
                     .tab_stop(false)
                     .clicked()
                 {
@@ -1118,80 +1365,97 @@ impl TaskManagerApp {
     fn page_subtitle(&self, ui: &mut Ui<'_>, data: &Snapshot) {
         match self.page {
             Page::Processes => {
-                ui.text(format_args!(
-                    "{} 个进程 · 每 {}刷新",
-                    data.process_count,
-                    refresh_text(self.refresh_ms)
-                ))
+                ui.text(if self.paused {
+                    tr_fmt(format_args!("{} 个进程 · 已暂停", data.process_count))
+                } else {
+                    tr_fmt(format_args!(
+                        "{} 个进程 · 每 {}刷新",
+                        data.process_count,
+                        refresh_text(self.refresh_ms)
+                    ))
+                })
                 .text_sm()
                 .muted();
             }
             Page::Performance => {
-                ui.text(format_args!(
-                    "实时系统性能 · 每 {}刷新",
-                    refresh_text(self.refresh_ms)
-                ))
+                ui.text(if self.paused {
+                    tr_fmt("实时系统性能 · 已暂停")
+                } else {
+                    tr_fmt(format_args!(
+                        "实时系统性能 · 每 {}刷新",
+                        refresh_text(self.refresh_ms)
+                    ))
+                })
                 .text_sm()
                 .muted();
             }
             Page::History => {
                 if self.filter.trim().is_empty() {
-                    ui.text("本次运行期间的应用占用").text_sm().muted();
+                    ui.text(tr("本次运行期间的应用占用")).text_sm().muted();
                 } else {
-                    ui.text(format_args!("筛选出 {} 项", self.history_view.len()))
-                        .text_sm()
-                        .muted();
+                    ui.text(tr_fmt(format_args!(
+                        "筛选出 {} 项",
+                        self.history_view.len()
+                    )))
+                    .text_sm()
+                    .muted();
                 }
             }
             Page::Startup => {
                 if self.filter.trim().is_empty() {
-                    ui.text(format_args!(
+                    ui.text(tr_fmt(format_args!(
                         "已启用 {} 项，共 {} 项 · 只读展示",
                         data.startup.iter().filter(|s| s.enabled).count(),
                         data.startup.len()
-                    ))
+                    )))
                     .text_sm()
                     .muted();
                 } else {
-                    ui.text(format_args!(
+                    ui.text(tr_fmt(format_args!(
                         "筛选出 {} 项 · 只读展示",
                         self.startup_view.len()
-                    ))
+                    )))
                     .text_sm()
                     .muted();
                 }
             }
             Page::Users => {
                 if self.filter.trim().is_empty() {
-                    ui.text("当前登录用户与进程分组").text_sm().muted();
+                    ui.text(tr("当前登录用户与进程分组")).text_sm().muted();
                 } else {
-                    ui.text(format_args!("筛选出 {} 项", self.users_view.len()))
+                    ui.text(tr_fmt(format_args!("筛选出 {} 项", self.users_view.len())))
                         .text_sm()
                         .muted();
                 }
             }
             Page::Details => {
-                ui.text(format_args!("{} 个进程 · 详细信息", data.process_count))
-                    .text_sm()
-                    .muted();
+                ui.text(tr_fmt(format_args!(
+                    "{} 个进程 · 详细信息",
+                    data.process_count
+                )))
+                .text_sm()
+                .muted();
             }
             Page::Services => {
                 if self.filter.trim().is_empty() {
-                    ui.text(format_args!(
+                    ui.text(tr_fmt(format_args!(
                         "{} 个服务正在运行，共 {} 个",
                         data.services.iter().filter(|s| s.running).count(),
                         data.services.len()
-                    ))
+                    )))
                     .text_sm()
                     .muted();
                 } else {
-                    ui.text(format_args!("筛选出 {} 项", self.services_view.len()))
-                        .text_sm()
-                        .muted();
+                    ui.text(tr_fmt(format_args!(
+                        "筛选出 {} 项",
+                        self.services_view.len()
+                    )))
+                    .text_sm()
+                    .muted();
                 }
             }
             Page::Settings => {
-                ui.text("刷新频率与外观").text_sm().muted();
+                ui.text(tr("外观、语言与快捷键")).text_sm().muted();
             }
         }
     }
@@ -1214,34 +1478,42 @@ impl TaskManagerApp {
             .bordered()
             .children(|ui| {
                 if let Some(s) = subset {
-                    ui.text(format_args!(
+                    ui.text(tr_fmt(format_args!(
                         "进程 {}/{} · CPU {:.0}% · 内存 {:.0}%",
                         s.count,
                         data.process_count,
                         s.cpu.min(100.0),
                         pct_of(s.memory, data.memory_total)
-                    ))
+                    )))
                     .text_sm()
                     .muted();
                 } else {
-                    ui.text(format_args!(
+                    ui.text(tr_fmt(format_args!(
                         "进程 {} · CPU {:.0}% · 内存 {:.0}%",
                         data.process_count,
                         data.cpu_percent,
                         mem_percent(data)
-                    ))
+                    )))
                     .text_sm()
                     .muted();
                 }
                 ui.spacer();
                 self.classic_menus(ui, data);
                 ui.spacer();
-                ui.text(format_args!(
-                    "用户 {}{} · 每 {}刷新",
-                    data.user_name,
-                    if data.elevated { " · 管理员" } else { "" },
-                    refresh_text(self.refresh_ms)
-                ))
+                ui.text(if self.paused {
+                    tr_fmt(format_args!(
+                        "用户 {}{} · 已暂停",
+                        data.user_name,
+                        if data.elevated { " · 管理员" } else { "" }
+                    ))
+                } else {
+                    tr_fmt(format_args!(
+                        "用户 {}{} · 每 {}刷新",
+                        data.user_name,
+                        if data.elevated { " · 管理员" } else { "" },
+                        refresh_text(self.refresh_ms)
+                    ))
+                })
                 .text_sm()
                 .muted();
             });
@@ -1251,93 +1523,106 @@ impl TaskManagerApp {
     /// status-bar dropdown.
     fn classic_menus(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         let trigger = ui
-            .button("经典菜单")
+            .button(tr("经典菜单"))
             .icon(IconName::More)
             .ghost()
             .small()
-            .tooltip("文件 / 选项 / 查看 / 关机 / 帮助 / 进程")
+            .tooltip(tr("文件 / 选项 / 查看 / 关机 / 帮助 / 进程"))
             .response();
 
         ui.dropdown_menu(&trigger)
             .side(Side::Top)
             .align(Align::Center)
             .children(|ui| {
-                ui.submenu("文件").children(|ui| {
-                    if ui.menu_item("新建任务…").clicked() {
-                        self.task_input.clear();
-                        self.task_elevated = false;
-                        ui.open_dialog("new-task");
+                ui.submenu(tr("文件")).children(|ui| {
+                    let item = ui.menu_item(tr("新建任务…"));
+                    let item = match self.shortcuts.get(ActionId::NewTask) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::NewTask, ui);
                     }
                     ui.menu_separator();
-                    if ui.menu_item("退出管理器").clicked() {
-                        if self.confirm_exit {
-                            self.pending_confirm = Some(ConfirmAction::Quit);
-                            ui.open_dialog("confirm");
-                        } else {
-                            ui.quit();
-                        }
+                    let item = ui.menu_item(tr("退出管理器"));
+                    let item = match self.shortcuts.get(ActionId::Quit) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::Quit, ui);
                     }
                 });
-                ui.submenu("选项").children(|ui| {
-                    if ui
-                        .menu_item("总在最前")
-                        .checked(self.always_on_top)
-                        .clicked()
-                    {
-                        self.always_on_top = !self.always_on_top;
-                        ui.set_always_on_top(self.always_on_top);
+                ui.submenu(tr("选项")).children(|ui| {
+                    let item = ui.menu_item(tr("总在最前")).checked(self.always_on_top);
+                    let item = match self.shortcuts.get(ActionId::ToggleAlwaysOnTop) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::ToggleAlwaysOnTop, ui);
                     }
                 });
-                ui.submenu("查看").children(|ui| {
-                    if ui.menu_item("立即刷新").clicked() {
-                        self.request_refresh();
-                        self.notice = Some(("正在刷新…".to_string(), true));
+                ui.submenu(tr("查看")).children(|ui| {
+                    let item = ui.menu_item(tr("立即刷新"));
+                    let item = match self.shortcuts.get(ActionId::Refresh) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::Refresh, ui);
                     }
                     ui.menu_separator();
-                    if ui
-                        .menu_item("小图标")
-                        .checked(!self.detailed)
-                        .clicked()
-                    {
+                    let item = ui.menu_item(tr("小图标")).checked(!self.detailed);
+                    let item = match self.shortcuts.get(ActionId::ToggleDense) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
                         self.set_view(false);
                         self.notice = Some(("已切换到小图标视图".to_string(), true));
                     }
-                    if ui
-                        .menu_item("详细列表")
-                        .checked(self.detailed)
-                        .clicked()
-                    {
+                    let item = ui.menu_item(tr("详细列表")).checked(self.detailed);
+                    if item.clicked() {
                         self.set_view(true);
                         self.notice = Some(("已切换到详细列表".to_string(), true));
                     }
                 });
-                ui.submenu("关机").children(|ui| {
-                    if ui.menu_item("关机…").clicked() {
+                ui.submenu(tr("关机")).children(|ui| {
+                    if ui.menu_item(tr("关机…")).clicked() {
                         self.pending_confirm = Some(ConfirmAction::Shutdown);
                         ui.open_dialog("confirm");
                     }
-                    if ui.menu_item("注销…").clicked() {
+                    if ui.menu_item(tr("注销…")).clicked() {
                         self.pending_confirm = Some(ConfirmAction::Logoff);
                         ui.open_dialog("confirm");
                     }
                 });
-                ui.submenu("帮助").children(|ui| {
-                    if ui.menu_item("关于任务管理器").clicked() {
-                        ui.open_dialog("about");
+                ui.submenu(tr("帮助")).children(|ui| {
+                    let item = ui.menu_item(tr("关于任务管理器"));
+                    let item = match self.shortcuts.get(ActionId::About) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::About, ui);
                     }
                 });
-                ui.submenu("进程").children(|ui| {
-                    if ui.menu_item("新建任务…").clicked() {
-                        self.task_input.clear();
-                        self.task_elevated = false;
-                        ui.open_dialog("new-task");
+                ui.submenu(tr("进程")).children(|ui| {
+                    let item = ui.menu_item(tr("新建任务…"));
+                    let item = match self.shortcuts.get(ActionId::NewTask) {
+                        Some(shortcut) => item.shortcut(shortcut),
+                        None => item,
+                    };
+                    if item.clicked() {
+                        self.perform_action(ActionId::NewTask, ui);
                     }
                     ui.menu_separator();
                     let has_proc = self.selected_pid.is_some();
                     let has_file_path = self.selected_file_path(data).is_some();
                     let has_kill_target = self.has_kill_target();
                     if ui
-                        .menu_item("切换到此进程")
+                        .menu_item(tr("切换到此进程"))
                         .disabled(!has_proc)
                         .clicked()
                     {
@@ -1349,7 +1634,7 @@ impl TaskManagerApp {
                         }
                     }
                     if ui
-                        .menu_item("打开文件位置")
+                        .menu_item(tr("打开文件位置"))
                         .disabled(!has_file_path)
                         .clicked()
                     {
@@ -1361,7 +1646,7 @@ impl TaskManagerApp {
                     }
                     ui.menu_separator();
                     if ui
-                        .menu_item("结束任务")
+                        .menu_item(tr("结束任务"))
                         .disabled(!has_kill_target)
                         .clicked()
                     {
@@ -1371,7 +1656,7 @@ impl TaskManagerApp {
                         }
                     }
                     if ui
-                        .menu_item("结束进程树")
+                        .menu_item(tr("结束进程树"))
                         .disabled(!has_kill_target)
                         .clicked()
                     {
@@ -1397,7 +1682,9 @@ impl TaskManagerApp {
         // totals.
         let subset = self.filtered_summary(data);
         let filtered = subset.is_some();
-        let count = subset.as_ref().map_or(data.process_count as usize, |s| s.count);
+        let count = subset
+            .as_ref()
+            .map_or(data.process_count as usize, |s| s.count);
         let cpu_shown = subset
             .as_ref()
             .map_or(data.cpu_percent, |s| s.cpu.min(100.0));
@@ -1410,34 +1697,34 @@ impl TaskManagerApp {
             stat_card(
                 ui,
                 IconName::Layers,
-                "进程",
+                &tr("进程"),
                 |ui| {
                     ui.text(format_args!("{count}")).font_bold();
                 },
                 |ui| {
                     if filtered {
-                        ui.text(format_args!("筛选自 {} 个进程", data.process_count))
+                        ui.text(tr_fmt(format_args!("筛选自 {} 个进程", data.process_count)))
                             .text_sm()
                             .muted();
                     } else {
-                        ui.text("所有进程").text_sm().muted();
+                        ui.text(tr("所有进程")).text_sm().muted();
                     }
                 },
             );
             stat_card(
                 ui,
                 IconName::Heart,
-                "CPU 使用率",
+                &tr("CPU 使用率"),
                 |ui| {
                     ui.text(format_args!("{cpu_shown:.0}%")).font_bold();
                 },
                 |ui| {
                     if filtered {
-                        ui.text(format_args!("{count} 个进程合计"))
+                        ui.text(tr_fmt(format_args!("{count} 个进程合计")))
                             .text_sm()
                             .muted();
                     } else {
-                        ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
+                        ui.text(tr_fmt(format_args!("{} 个逻辑处理器", data.logical_cores)))
                             .text_sm()
                             .muted();
                     }
@@ -1446,18 +1733,15 @@ impl TaskManagerApp {
             stat_card(
                 ui,
                 IconName::Cpu,
-                "内存使用率",
+                &tr("内存使用率"),
                 |ui| {
                     ui.text(format_args!("{mem_pct_shown:.0}%")).font_bold();
                 },
                 |ui| {
                     if filtered {
-                        ui.text(format_args!(
-                            "{:.1} / {total_gb:.1} GB",
-                            gb(mem_shown)
-                        ))
-                        .text_sm()
-                        .muted();
+                        ui.text(format_args!("{:.1} / {total_gb:.1} GB", gb(mem_shown)))
+                            .text_sm()
+                            .muted();
                     } else {
                         ui.text(format_args!("{used_gb:.1} / {total_gb:.1} GB"))
                             .text_sm()
@@ -1468,14 +1752,18 @@ impl TaskManagerApp {
             stat_card(
                 ui,
                 IconName::User,
-                "当前用户",
+                &tr("当前用户"),
                 |ui| {
                     ui.text(&data.user_name).font_bold();
                 },
                 |ui| {
-                    ui.text(if data.elevated { "管理员" } else { "标准用户" })
-                        .text_sm()
-                        .muted();
+                    ui.text(if data.elevated {
+                        tr("管理员")
+                    } else {
+                        tr("标准用户")
+                    })
+                    .text_sm()
+                    .muted();
                 },
             );
         });
@@ -1490,15 +1778,21 @@ impl TaskManagerApp {
 
     fn performance_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         ui.row().w_fill().gap(14.0).items_center().children(|ui| {
-            ui.text("系统摘要").text_sm().font_bold();
-            ui.text(format_args!("进程 {}", data.process_count)).text_sm().muted();
-            ui.text(format_args!("线程 {}", data.thread_count)).text_sm().muted();
-            ui.text(format_args!("句柄 {}", data.handle_count)).text_sm().muted();
-            ui.text(format_args!(
+            ui.text(tr("系统摘要")).text_sm().font_bold();
+            ui.text(tr_fmt(format_args!("进程 {}", data.process_count)))
+                .text_sm()
+                .muted();
+            ui.text(tr_fmt(format_args!("线程 {}", data.thread_count)))
+                .text_sm()
+                .muted();
+            ui.text(tr_fmt(format_args!("句柄 {}", data.handle_count)))
+                .text_sm()
+                .muted();
+            ui.text(tr_fmt(format_args!(
                 "当前用户 {}{}",
                 data.user_name,
                 if data.elevated { " · 管理员" } else { "" }
-            ))
+            )))
             .text_sm()
             .muted();
         });
@@ -1507,11 +1801,8 @@ impl TaskManagerApp {
         let sidebar_w = if self.sidebar_collapsed { 0.0 } else { 196.0 };
         let rail_w = 200.0;
         let right_w = (win_w - sidebar_w - 24.0 - rail_w - 12.0).max(0.0);
-        let all_on = self.show_cpu
-            && self.show_memory
-            && self.show_disk
-            && self.show_gpu
-            && self.show_net;
+        let all_on =
+            self.show_cpu && self.show_memory && self.show_disk && self.show_gpu && self.show_net;
         let all_off = !(self.show_cpu
             || self.show_memory
             || self.show_disk
@@ -1522,12 +1813,12 @@ impl TaskManagerApp {
             // 左侧资源列表：小卡片兼作选择器，点击切换该资源是否在主区域显示。
             ui.column().w(rail_w).h_fill().gap(8.0).children(|ui| {
                 ui.row().w_fill().items_center().gap(4.0).children(|ui| {
-                    ui.text("资源").text_sm().muted();
+                    ui.text(tr("资源")).text_sm().muted();
                     ui.spacer();
                     // 两个按钮始终可见，仅在已全部显示/全部取消时禁用，
                     // 避免点击后按钮文字突然消失。
                     if ui
-                        .button("全部显示")
+                        .button(tr("全部显示"))
                         .ghost()
                         .small()
                         .disabled(all_on)
@@ -1541,7 +1832,7 @@ impl TaskManagerApp {
                         save_settings(self.prefs());
                     }
                     if ui
-                        .button("全部取消")
+                        .button(tr("全部取消"))
                         .ghost()
                         .small()
                         .disabled(all_off)
@@ -1588,17 +1879,13 @@ impl TaskManagerApp {
                 }
                 if count == 0 {
                     // 水平、垂直都居中显示提示。
-                    ui.column()
-                        .w_fill()
-                        .h_fill()
-                        .items_center()
-                        .children(|ui| {
-                            ui.spacer();
-                            ui.text("点击左侧资源卡片，选择要显示的内容（可多选）。")
-                                .text_sm()
-                                .muted();
-                            ui.spacer();
-                        });
+                    ui.column().w_fill().h_fill().items_center().children(|ui| {
+                        ui.spacer();
+                        ui.text(tr("点击左侧资源卡片，选择要显示的内容（可多选）。"))
+                            .text_sm()
+                            .muted();
+                        ui.spacer();
+                    });
                     return;
                 }
                 let per_row = if right_w >= 620.0 { 2 } else { 1 };
@@ -1636,7 +1923,11 @@ impl TaskManagerApp {
         // strengthens the ring; pressing tints it so a click registers
         // visually even before the right-hand panels change.
         let frame = if selected { t.accent } else { t.border };
-        let frame_hover = if selected { t.accent_hover } else { t.border_strong };
+        let frame_hover = if selected {
+            t.accent_hover
+        } else {
+            t.border_strong
+        };
         let frame_active = if selected { t.accent_active } else { t.accent };
         let inner = t.surface;
         let hist: &[f32] = match card {
@@ -1668,21 +1959,18 @@ impl TaskManagerApp {
                     .children(|ui| {
                         ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                             ui.icon(card.icon());
-                            ui.text(card.title(data)).font_bold();
+                            ui.text(tr(card.title(data))).font_bold();
                             ui.spacer();
                             match card {
-                                PerfCard::Cpu => {
-                                    ui.text(format_args!("{:.0}%", data.cpu_percent))
-                                        .font_bold()
-                                }
-                                PerfCard::Memory => {
-                                    ui.text(format_args!("{:.0}%", mem_percent(data)))
-                                        .font_bold()
-                                }
-                                PerfCard::Disk => {
-                                    ui.text(format_args!("{:.0}%", data.disk_active_percent))
-                                        .font_bold()
-                                }
+                                PerfCard::Cpu => ui
+                                    .text(format_args!("{:.0}%", data.cpu_percent))
+                                    .font_bold(),
+                                PerfCard::Memory => ui
+                                    .text(format_args!("{:.0}%", mem_percent(data)))
+                                    .font_bold(),
+                                PerfCard::Disk => ui
+                                    .text(format_args!("{:.0}%", data.disk_active_percent))
+                                    .font_bold(),
                                 PerfCard::Gpu => {
                                     if data.gpu_available {
                                         ui.text(format_args!("{:.0}%", data.gpu_util_percent))
@@ -1693,11 +1981,8 @@ impl TaskManagerApp {
                                 }
                                 PerfCard::Net => {
                                     if data.net_available {
-                                        ui.text(format_args!(
-                                            "{:.0}%",
-                                            data.net_util_percent
-                                        ))
-                                        .font_bold()
+                                        ui.text(format_args!("{:.0}%", data.net_util_percent))
+                                            .font_bold()
                                     } else {
                                         ui.text("—").font_bold()
                                     }
@@ -1707,9 +1992,12 @@ impl TaskManagerApp {
                         tm_cpui::chart::sparkline(ui, hist, 100.0, color, 34.0);
                         match card {
                             PerfCard::Cpu => {
-                                ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
-                                    .text_sm()
-                                    .muted();
+                                ui.text(tr_fmt(format_args!(
+                                    "{} 个逻辑处理器",
+                                    data.logical_cores
+                                )))
+                                .text_sm()
+                                .muted();
                             }
                             PerfCard::Memory => {
                                 ui.text(format_args!(
@@ -1721,25 +2009,28 @@ impl TaskManagerApp {
                                 .muted();
                             }
                             PerfCard::Disk => {
-                                ui.text(format_args!(
+                                ui.text(tr_fmt(format_args!(
                                     "读 {:.1} · 写 {:.1} MB/s",
                                     data.disk_read_bps / 1_048_576.0,
                                     data.disk_write_bps / 1_048_576.0
-                                ))
+                                )))
                                 .text_sm()
                                 .muted()
                                 .truncate();
                             }
                             PerfCard::Gpu => {
                                 if data.gpu_name.is_empty() {
-                                    ui.text("未检测到 GPU").text_sm().muted().truncate();
+                                    ui.text(tr("未检测到 GPU")).text_sm().muted().truncate();
                                 } else {
                                     ui.text(&data.gpu_name).text_sm().muted().truncate();
                                 }
                             }
                             PerfCard::Net => {
                                 if data.net_name.is_empty() {
-                                    ui.text("未检测到网络适配器").text_sm().muted().truncate();
+                                    ui.text(tr("未检测到网络适配器"))
+                                        .text_sm()
+                                        .muted()
+                                        .truncate();
                                 } else {
                                     ui.text(&data.net_name).text_sm().muted().truncate();
                                 }
@@ -1795,36 +2086,36 @@ impl TaskManagerApp {
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).children(|ui| {
                             ui.text("CPU").font_bold();
-                            ui.text("利用率").text_sm().muted();
+                            ui.text(tr("利用率")).text_sm().muted();
                         });
                         ui.spacer();
                         ui.text(format_args!("{cpu_pct:.0}%")).font_bold();
                     });
-                    tm_cpui::chart::line_chart(
-                        ui,
-                        cpu_hist,
-                        100.0,
-                        Color::hex(CPU_CHART),
-                        chart_h,
-                    );
+                    tm_cpui::chart::line_chart(ui, cpu_hist, 100.0, Color::hex(CPU_CHART), chart_h);
                     ui.row().w_fill().children(|ui| {
-                        ui.text("60 秒前").text_sm().muted();
+                        ui.text(tr("60 秒前")).text_sm().muted();
                         ui.spacer();
-                        ui.text("现在").text_sm().muted();
+                        ui.text(tr("现在")).text_sm().muted();
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "逻辑处理器", format_args!("{}", data.logical_cores));
-                        stat_pair(ui, "基准速度", format_args!("{base_ghz:.2} GHz"));
                         stat_pair(
                             ui,
-                            "正常运行时间",
-                            format_args!("{days} 天 {hours:02}:{minutes:02}:{seconds:02}"),
+                            &tr("逻辑处理器"),
+                            format_args!("{}", data.logical_cores),
+                        );
+                        stat_pair(ui, &tr("基准速度"), format_args!("{base_ghz:.2} GHz"));
+                        stat_pair(
+                            ui,
+                            &tr("正常运行时间"),
+                            tr_fmt(format_args!(
+                                "{days} 天 {hours:02}:{minutes:02}:{seconds:02}"
+                            )),
                         );
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "进程", format_args!("{}", data.process_count));
-                        stat_pair(ui, "线程", format_args!("{}", data.thread_count));
-                        stat_pair(ui, "句柄", format_args!("{}", data.handle_count));
+                        stat_pair(ui, &tr("进程"), format_args!("{}", data.process_count));
+                        stat_pair(ui, &tr("线程"), format_args!("{}", data.thread_count));
+                        stat_pair(ui, &tr("句柄"), format_args!("{}", data.handle_count));
                     });
                 }
                 PerfCard::Memory => {
@@ -1836,39 +2127,37 @@ impl TaskManagerApp {
                     let commit_limit_gb = gb(data.commit_limit);
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).children(|ui| {
-                            ui.text("内存").font_bold();
-                            ui.text(format_args!("使用中 · {used_gb:.1} GB"))
+                            ui.text(tr("内存")).font_bold();
+                            ui.text(tr_fmt(format_args!("使用中 · {used_gb:.1} GB")))
                                 .text_sm()
                                 .muted();
                         });
                         ui.spacer();
                         ui.text(format_args!("{mem_pct:.0}%")).font_bold();
                     });
-                    tm_cpui::chart::line_chart(
-                        ui,
-                        mem_hist,
-                        100.0,
-                        Color::hex(MEM_CHART),
-                        chart_h,
-                    );
+                    tm_cpui::chart::line_chart(ui, mem_hist, 100.0, Color::hex(MEM_CHART), chart_h);
                     ui.row().w_fill().children(|ui| {
-                        ui.text("60 秒前").text_sm().muted();
+                        ui.text(tr("60 秒前")).text_sm().muted();
                         ui.spacer();
-                        ui.text("现在").text_sm().muted();
+                        ui.text(tr("现在")).text_sm().muted();
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "总量", format_args!("{total_gb:.1} GB"));
-                        stat_pair(ui, "可用", format_args!("{avail_gb:.1} GB"));
+                        stat_pair(ui, &tr("总量"), format_args!("{total_gb:.1} GB"));
+                        stat_pair(ui, &tr("可用"), format_args!("{avail_gb:.1} GB"));
                         stat_pair(
                             ui,
-                            "已提交",
+                            &tr("已提交"),
                             format_args!("{commit_used_gb:.1} / {commit_limit_gb:.1} GB"),
                         );
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "使用中", format_args!("{used_gb:.1} GB"));
-                        stat_pair(ui, "使用率", format_args!("{mem_pct:.0}%"));
-                        stat_pair(ui, "逻辑处理器", format_args!("{}", data.logical_cores));
+                        stat_pair(ui, &tr("使用中"), format_args!("{used_gb:.1} GB"));
+                        stat_pair(ui, &tr("使用率"), format_args!("{mem_pct:.0}%"));
+                        stat_pair(
+                            ui,
+                            &tr("逻辑处理器"),
+                            format_args!("{}", data.logical_cores),
+                        );
                     });
                 }
                 PerfCard::Disk => {
@@ -1880,8 +2169,8 @@ impl TaskManagerApp {
                     let used_gb = gb(data.disk_total_bytes.saturating_sub(data.disk_free_bytes));
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).children(|ui| {
-                            ui.text("磁盘").font_bold();
-                            ui.text("所有物理磁盘 · 活动时间").text_sm().muted();
+                            ui.text(tr("磁盘")).font_bold();
+                            ui.text(tr("所有物理磁盘 · 活动时间")).text_sm().muted();
                         });
                         ui.spacer();
                         ui.text(format_args!("{active:.0}%")).font_bold();
@@ -1894,19 +2183,19 @@ impl TaskManagerApp {
                         chart_h,
                     );
                     ui.row().w_fill().children(|ui| {
-                        ui.text("60 秒前").text_sm().muted();
+                        ui.text(tr("60 秒前")).text_sm().muted();
                         ui.spacer();
-                        ui.text("现在").text_sm().muted();
+                        ui.text(tr("现在")).text_sm().muted();
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "读取", format_args!("{read_mb:.1} MB/s"));
-                        stat_pair(ui, "写入", format_args!("{write_mb:.1} MB/s"));
-                        stat_pair(ui, "总容量", format_args!("{total_gb:.1} GB"));
+                        stat_pair(ui, &tr("读取"), format_args!("{read_mb:.1} MB/s"));
+                        stat_pair(ui, &tr("写入"), format_args!("{write_mb:.1} MB/s"));
+                        stat_pair(ui, &tr("总容量"), format_args!("{total_gb:.1} GB"));
                     });
                     ui.row().w_fill().gap(12.0).children(|ui| {
-                        stat_pair(ui, "已用", format_args!("{used_gb:.1} GB"));
-                        stat_pair(ui, "可用", format_args!("{free_gb:.1} GB"));
-                        stat_pair(ui, "活动时间", format_args!("{active:.0}%"));
+                        stat_pair(ui, &tr("已用"), format_args!("{used_gb:.1} GB"));
+                        stat_pair(ui, &tr("可用"), format_args!("{free_gb:.1} GB"));
+                        stat_pair(ui, &tr("活动时间"), format_args!("{active:.0}%"));
                     });
                 }
                 PerfCard::Gpu => {
@@ -1918,7 +2207,7 @@ impl TaskManagerApp {
                         ui.column().gap(1.0).children(|ui| {
                             ui.text("GPU").font_bold();
                             if data.gpu_name.is_empty() {
-                                ui.text("显卡").text_sm().muted();
+                                ui.text(tr("显卡")).text_sm().muted();
                             } else {
                                 ui.text(&data.gpu_name).text_sm().muted().truncate();
                             }
@@ -1927,9 +2216,9 @@ impl TaskManagerApp {
                         ui.text(format_args!("{util:.0}%")).font_bold();
                     });
                     if !data.gpu_available {
-                        ui.empty(
+                        ui.empty(tr(
                             "未检测到 GPU 性能计数器（可能没有独立显卡或运行在虚拟机中）。",
-                        );
+                        ));
                     } else {
                         tm_cpui::chart::line_chart(
                             ui,
@@ -1939,23 +2228,23 @@ impl TaskManagerApp {
                             chart_h,
                         );
                         ui.row().w_fill().children(|ui| {
-                            ui.text("60 秒前").text_sm().muted();
+                            ui.text(tr("60 秒前")).text_sm().muted();
                             ui.spacer();
-                            ui.text("现在").text_sm().muted();
+                            ui.text(tr("现在")).text_sm().muted();
                         });
                         ui.row().w_fill().gap(12.0).children(|ui| {
                             stat_pair(
                                 ui,
-                                "专用显存",
+                                &tr("专用显存"),
                                 format_args!("{used_gb:.1} / {total_gb:.1} GB"),
                             );
-                            stat_pair(ui, "共享内存", format_args!("{shared_gb:.1} GB"));
-                            stat_pair(ui, "利用率", format_args!("{util:.0}%"));
+                            stat_pair(ui, &tr("共享内存"), format_args!("{shared_gb:.1} GB"));
+                            stat_pair(ui, &tr("利用率"), format_args!("{util:.0}%"));
                         });
                         ui.row().w_fill().gap(12.0).children(|ui| {
                             stat_pair(
                                 ui,
-                                "显卡",
+                                &tr("显卡"),
                                 format_args!(
                                     "{}",
                                     if data.gpu_name.is_empty() {
@@ -1976,9 +2265,9 @@ impl TaskManagerApp {
                     let title = if data.net_wireless { "Wi-Fi" } else { "网络" };
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).min_w(0.0).children(|ui| {
-                            ui.text(title).font_bold();
+                            ui.text(tr(title)).font_bold();
                             if data.net_name.is_empty() {
-                                ui.text("网络适配器").text_sm().muted();
+                                ui.text(tr("网络适配器")).text_sm().muted();
                             } else {
                                 ui.text(&data.net_name).text_sm().muted().truncate();
                             }
@@ -1991,7 +2280,7 @@ impl TaskManagerApp {
                         }
                     });
                     if !data.net_available {
-                        ui.empty("未检测到网络适配器或网络性能计数器。");
+                        ui.empty(tr("未检测到网络适配器或网络性能计数器。"));
                     } else {
                         tm_cpui::chart::line_chart(
                             ui,
@@ -2001,23 +2290,23 @@ impl TaskManagerApp {
                             chart_h,
                         );
                         ui.row().w_fill().children(|ui| {
-                            ui.text("60 秒前").text_sm().muted();
+                            ui.text(tr("60 秒前")).text_sm().muted();
                             ui.spacer();
-                            ui.text("现在").text_sm().muted();
+                            ui.text(tr("现在")).text_sm().muted();
                         });
                         ui.row().w_fill().gap(12.0).children(|ui| {
-                            stat_pair(ui, "发送", format_args!("{send_mbps:.2} Mbps"));
-                            stat_pair(ui, "接收", format_args!("{recv_mbps:.2} Mbps"));
+                            stat_pair(ui, &tr("发送"), format_args!("{send_mbps:.2} Mbps"));
+                            stat_pair(ui, &tr("接收"), format_args!("{recv_mbps:.2} Mbps"));
                             if link_bps >= 1_000_000_000.0 {
                                 stat_pair(
                                     ui,
-                                    "链路速度",
+                                    &tr("链路速度"),
                                     format_args!("{:.1} Gbps", link_bps / 1_000_000_000.0),
                                 );
                             } else {
                                 stat_pair(
                                     ui,
-                                    "链路速度",
+                                    &tr("链路速度"),
                                     format_args!("{:.0} Mbps", link_bps / 1_000_000.0),
                                 );
                             }
@@ -2025,7 +2314,7 @@ impl TaskManagerApp {
                         ui.row().w_fill().gap(12.0).children(|ui| {
                             stat_pair(
                                 ui,
-                                "适配器",
+                                &tr("适配器"),
                                 format_args!(
                                     "{}",
                                     if data.net_name.is_empty() {
@@ -2035,7 +2324,7 @@ impl TaskManagerApp {
                                     }
                                 ),
                             );
-                            stat_pair(ui, "利用率", format_args!("{util:.0}%"));
+                            stat_pair(ui, &tr("利用率"), format_args!("{util:.0}%"));
                         });
                     }
                 }
@@ -2044,19 +2333,24 @@ impl TaskManagerApp {
 
     fn history_page(&mut self, ui: &mut Ui<'_>, _data: &Snapshot) {
         if self.history.is_empty() {
-            ui.empty("正在收集应用历史…");
+            ui.empty(tr("正在收集应用历史…"));
             return;
         }
         if self.history_view.is_empty() {
-            ui.empty("没有匹配的应用");
+            ui.empty(tr("没有匹配的应用"));
             return;
         }
+        let col_app = tr("应用");
+        let col_cpu_time = tr("CPU 时间");
+        let col_avg_mem = tr("平均内存");
+        let col_peak_mem = tr("峰值内存");
+        let col_procs = tr("当前进程");
         let columns = [
-            TableColumn::new("应用").w_fill(),
-            TableColumn::new("CPU 时间").w(120.0).align(Align::End),
-            TableColumn::new("平均内存").w(110.0).align(Align::End),
-            TableColumn::new("峰值内存").w(110.0).align(Align::End),
-            TableColumn::new("当前进程").w(90.0).align(Align::End),
+            TableColumn::new(&col_app).w_fill(),
+            TableColumn::new(&col_cpu_time).w(120.0).align(Align::End),
+            TableColumn::new(&col_avg_mem).w(110.0).align(Align::End),
+            TableColumn::new(&col_peak_mem).w(110.0).align(Align::End),
+            TableColumn::new(&col_procs).w(90.0).align(Align::End),
         ];
         let history = &self.history;
         let view = &self.history_view;
@@ -2073,14 +2367,14 @@ impl TaskManagerApp {
                 });
                 let secs = h.cpu_secs;
                 if secs >= 60.0 {
-                    row.text(format_args!(
+                    row.text(tr_fmt(format_args!(
                         "{:.0} 分 {:.0} 秒",
                         (secs / 60.0).floor(),
                         secs % 60.0
-                    ))
+                    )))
                     .text_sm();
                 } else {
-                    row.text(format_args!("{secs:.1} 秒")).text_sm();
+                    row.text(tr_fmt(format_args!("{secs:.1} 秒"))).text_sm();
                 }
                 row.text(format_args!(
                     "{:.1} MB",
@@ -2094,18 +2388,22 @@ impl TaskManagerApp {
 
     fn startup_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         if data.startup.is_empty() {
-            ui.empty("没有发现启动项，或读取注册表失败。");
+            ui.empty(tr("没有发现启动项，或读取注册表失败。"));
             return;
         }
         if self.startup_view.is_empty() {
-            ui.empty("没有匹配的启动项");
+            ui.empty(tr("没有匹配的启动项"));
             return;
         }
+        let col_name = tr("名称");
+        let col_status = tr("状态");
+        let col_location = tr("位置");
+        let col_command = tr("命令");
         let columns = [
-            TableColumn::new("名称").w(220.0),
-            TableColumn::new("状态").w(88.0),
-            TableColumn::new("位置").w(190.0),
-            TableColumn::new("命令").w_fill(),
+            TableColumn::new(&col_name).w(220.0),
+            TableColumn::new(&col_status).w(88.0),
+            TableColumn::new(&col_location).w(190.0),
+            TableColumn::new(&col_command).w_fill(),
         ];
         let startup = &data.startup;
         let view = &self.startup_view;
@@ -2115,8 +2413,13 @@ impl TaskManagerApp {
             .show(|row, i| {
                 let s = &startup[view[i]];
                 row.text(&s.name).text_sm();
-                row.text(if s.enabled { "已启用" } else { "已禁用" }).text_sm();
-                row.text(&s.location).text_sm().muted();
+                row.text(if s.enabled {
+                    tr("已启用")
+                } else {
+                    tr("已禁用")
+                })
+                .text_sm();
+                row.text(tr_fmt(&s.location)).text_sm().muted();
                 row.text(&s.command).text_sm().muted();
             });
     }
@@ -2126,54 +2429,64 @@ impl TaskManagerApp {
             stat_card(
                 ui,
                 IconName::User,
-                "当前用户",
+                &tr("当前用户"),
                 |ui| {
                     ui.text(&data.user_name).font_bold();
                 },
                 |ui| {
-                    ui.text(if data.elevated { "管理员" } else { "标准用户" })
-                        .text_sm()
-                        .muted();
+                    ui.text(if data.elevated {
+                        tr("管理员")
+                    } else {
+                        tr("标准用户")
+                    })
+                    .text_sm()
+                    .muted();
                 },
             );
             stat_card(
                 ui,
                 IconName::Users,
-                "用户分组",
+                &tr("用户分组"),
                 |ui| {
-                    ui.text(format_args!("{}", self.user_rows.len())).font_bold();
+                    ui.text(format_args!("{}", self.user_rows.len()))
+                        .font_bold();
                 },
                 |ui| {
-                    ui.text("按进程所属账户汇总").text_sm().muted();
+                    ui.text(tr("按进程所属账户汇总")).text_sm().muted();
                 },
             );
             stat_card(
                 ui,
                 IconName::Layers,
-                "进程总数",
+                &tr("进程总数"),
                 |ui| {
                     ui.text(format_args!("{}", data.process_count)).font_bold();
                 },
                 |ui| {
-                    ui.text("含受保护进程").text_sm().muted();
+                    ui.text(tr("含受保护进程")).text_sm().muted();
                 },
             );
         });
 
         if self.user_rows.is_empty() {
-            ui.empty("正在收集用户信息…");
+            ui.empty(tr("正在收集用户信息…"));
             return;
         }
         if self.users_view.is_empty() {
-            ui.empty("没有匹配的用户");
+            ui.empty(tr("没有匹配的用户"));
             return;
         }
+        let col_user = tr_user_column();
+        let col_status = tr("状态");
+        let col_cpu = tr("CPU");
+        let col_memory = tr("内存");
+        let col_procs = tr("进程");
         let columns = [
-            TableColumn::new("用户").w_fill(),
-            TableColumn::new("状态").w(90.0),
-            TableColumn::new("CPU").w(90.0).align(Align::End),
-            TableColumn::new("内存").w(120.0).align(Align::End),
-            TableColumn::new("进程").w(80.0).align(Align::End),
+            TableColumn::new(&col_user).w_fill(),
+            TableColumn::new(&col_status).w(90.0),
+            TableColumn::new(&col_cpu).w(90.0).align(Align::End),
+            TableColumn::new(&col_memory).w(120.0).align(Align::End),
+            TableColumn::new(&col_procs).w(80.0).align(Align::End),
         ];
         let rows = &self.user_rows;
         let view = &self.users_view;
@@ -2188,7 +2501,7 @@ impl TaskManagerApp {
                         ui.text(&u.name).truncate();
                     });
                 });
-                row.text("活动").text_sm();
+                row.text(tr("活动")).text_sm();
                 row.text(format_args!("{:.1}%", u.cpu)).text_sm();
                 row.text(format_args!("{:.1} MB", mb(u.memory))).text_sm();
                 row.text(format_args!("{}", u.count)).text_sm();
@@ -2199,6 +2512,8 @@ impl TaskManagerApp {
         Prefs {
             refresh_ms: self.refresh_ms,
             appearance: self.appearance,
+            language: self.language,
+            shortcuts: self.shortcuts,
             show_cpu: self.show_cpu,
             show_memory: self.show_memory,
             show_disk: self.show_disk,
@@ -2210,108 +2525,229 @@ impl TaskManagerApp {
 
     fn settings_page(&mut self, ui: &mut Ui<'_>) {
         let surface = ui.theme().surface;
-        ui.column()
+        ui.scroll()
             .w_fill()
-            .p(16.0)
-            .gap(14.0)
-            .bg(surface)
-            .bordered()
-            .rounded(10.0)
+            .h_fill()
+            .gap(12.0)
             .children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.column().gap(1.0).children(|ui| {
-                        ui.text("刷新频率").font_bold();
-                        ui.text("控制进程与性能数据的采样间隔，修改后立即生效")
-                            .text_sm()
-                            .muted();
+                ui.column()
+                    .w_fill()
+                    .p(16.0)
+                    .gap(14.0)
+                    .bg(surface)
+                    .bordered()
+                    .rounded(10.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("语言")).font_bold();
+                                ui.text(tr("切换界面文字与内置控件语言，立即生效并跨会话保存"))
+                                    .text_sm()
+                                    .muted();
+                            });
+                            ui.spacer();
+                            let languages = [
+                                (Language::Simplified, "简体中文"),
+                                (Language::Traditional, "繁體中文"),
+                                (Language::English, "English"),
+                            ];
+                            if ui.select(&mut self.language, &languages).changed() {
+                                crate::i18n::set_language(self.language);
+                                ui.set_locale(self.language.locale());
+                                ui.set_title(tr("任务管理器"));
+                                save_settings(self.prefs());
+                                ui.request_repaint();
+                            }
+                        });
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("刷新频率")).font_bold();
+                                ui.text(tr("控制进程与性能数据的采样间隔，修改后立即生效"))
+                                    .text_sm()
+                                    .muted();
+                            });
+                            ui.spacer();
+                            let options = [
+                                (500u64, tr("0.5 秒")),
+                                (1000, tr("1 秒")),
+                                (2000, tr("2 秒")),
+                                (5000, tr("5 秒")),
+                                (10000, tr("10 秒")),
+                            ];
+                            let changed = ui.select(&mut self.refresh_ms, &options).changed();
+                            if changed {
+                                if let Some(tx) = &self.commands {
+                                    let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                                }
+                                save_settings(self.prefs());
+                            }
+                        });
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("外观")).font_bold();
+                                ui.text(tr("浅色 / 深色立即生效；跟随系统会随 Windows 主题变化"))
+                                    .text_sm()
+                                    .muted();
+                            });
+                            ui.spacer();
+                            let looks = [
+                                (Appearance::System, tr("跟随系统")),
+                                (Appearance::Light, tr("浅色")),
+                                (Appearance::Dark, tr("深色")),
+                            ];
+                            let changed = ui.select(&mut self.appearance, &looks).changed();
+                            if changed {
+                                ui.set_appearance(self.appearance);
+                                save_settings(self.prefs());
+                            }
+                        });
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("退出前确认")).font_bold();
+                                ui.text(tr(
+                                    "点击右上角关闭或选择“退出管理器”时先弹出确认框；默认关闭",
+                                ))
+                                .text_sm()
+                                .muted();
+                            });
+                            ui.spacer();
+                            if ui.checkbox(&mut self.confirm_exit, tr("开启")).changed() {
+                                save_settings(self.prefs());
+                            }
+                        });
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("恢复默认设置")).font_bold();
+                                ui.text(tr(
+                                    "刷新频率、外观、语言、快捷键、性能页显示内容与退出确认都恢复为初始值",
+                                ))
+                                .text_sm()
+                                .muted();
+                            });
+                            ui.spacer();
+                            if ui.button(tr("恢复默认")).clicked() {
+                                self.refresh_ms = 1000;
+                                self.appearance = Appearance::System;
+                                self.language = Language::Simplified;
+                                self.shortcuts.reset_all();
+                                self.recording_shortcut = None;
+                                crate::i18n::set_language(self.language);
+                                self.show_cpu = true;
+                                self.show_memory = true;
+                                self.show_disk = true;
+                                self.show_gpu = true;
+                                self.show_net = true;
+                                self.confirm_exit = false;
+                                if let Some(tx) = &self.commands {
+                                    let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                                }
+                                ui.set_appearance(self.appearance);
+                                ui.set_locale(self.language.locale());
+                                ui.set_title(tr("任务管理器"));
+                                save_settings(self.prefs());
+                                self.notice =
+                                    Some(("已恢复默认设置".to_string(), true));
+                                ui.request_repaint();
+                            }
+                        });
                     });
-                    ui.spacer();
-                    let options = [
-                        (500u64, "0.5 秒"),
-                        (1000, "1 秒"),
-                        (2000, "2 秒"),
-                        (5000, "5 秒"),
-                        (10000, "10 秒"),
-                    ];
-                    let changed = ui.select(&mut self.refresh_ms, &options).changed();
-                    if changed {
-                        if let Some(tx) = &self.commands {
-                            let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+
+                ui.column()
+                    .w_fill()
+                    .p(16.0)
+                    .gap(8.0)
+                    .bg(surface)
+                    .bordered()
+                    .rounded(10.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().children(|ui| {
+                            ui.column().gap(1.0).children(|ui| {
+                                ui.text(tr("快捷键")).font_bold();
+                                ui.text(tr(
+                                    "点击当前快捷键后直接按新组合；Esc 取消，Delete 或 Backspace 清除",
+                                ))
+                                .text_sm()
+                                .muted();
+                            });
+                            ui.spacer();
+                            if ui.button(tr("恢复默认快捷键")).ghost().small().clicked() {
+                                self.shortcuts.reset_all();
+                                self.recording_shortcut = None;
+                                save_settings(self.prefs());
+                                self.notice =
+                                    Some(("已恢复默认快捷键".to_string(), true));
+                            }
+                        });
+                        ui.text(tr("页面切换")).text_sm().font_bold();
+                        for action in ActionId::PAGES {
+                            self.shortcut_row(ui, action);
                         }
-                        save_settings(self.prefs());
-                    }
-                });
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.column().gap(1.0).children(|ui| {
-                        ui.text("外观").font_bold();
-                        ui.text("浅色 / 深色立即生效；跟随系统会随 Windows 主题变化")
-                            .text_sm()
-                            .muted();
-                    });
-                    ui.spacer();
-                    let looks = [
-                        (Appearance::System, "跟随系统"),
-                        (Appearance::Light, "浅色"),
-                        (Appearance::Dark, "深色"),
-                    ];
-                    let changed = ui.select(&mut self.appearance, &looks).changed();
-                    if changed {
-                        ui.set_appearance(self.appearance);
-                        save_settings(self.prefs());
-                    }
-                });
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.column().gap(1.0).children(|ui| {
-                        ui.text("退出前确认").font_bold();
-                        ui.text("点击右上角关闭或选择“退出管理器”时先弹出确认框；默认关闭")
-                            .text_sm()
-                            .muted();
-                    });
-                    ui.spacer();
-                    if ui.checkbox(&mut self.confirm_exit, "开启").changed() {
-                        save_settings(self.prefs());
-                    }
-                });
-                ui.row().w_fill().items_center().children(|ui| {
-                    ui.column().gap(1.0).children(|ui| {
-                        ui.text("恢复默认设置").font_bold();
-                        ui.text("刷新频率、外观、性能页显示内容与退出确认都恢复为初始值")
-                            .text_sm()
-                            .muted();
-                    });
-                    ui.spacer();
-                    if ui.button("恢复默认").clicked() {
-                        self.refresh_ms = 1000;
-                        self.appearance = Appearance::System;
-                        self.show_cpu = true;
-                        self.show_memory = true;
-                        self.show_disk = true;
-                        self.show_gpu = true;
-                        self.show_net = true;
-                        self.confirm_exit = false;
-                        if let Some(tx) = &self.commands {
-                            let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                        ui.text(tr("常用操作")).text_sm().font_bold();
+                        for action in ActionId::COMMANDS {
+                            self.shortcut_row(ui, action);
                         }
-                        ui.set_appearance(self.appearance);
-                        save_settings(self.prefs());
-                        self.notice = Some(("已恢复默认设置".to_string(), true));
-                    }
-                });
+                    });
             });
     }
 
+    fn shortcut_row(&mut self, ui: &mut Ui<'_>, action: ActionId) {
+        let recording = self.recording_shortcut == Some(action);
+        let binding = self.shortcuts.get(action);
+        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            ui.text(tr(action.label()));
+            ui.spacer();
+            let label = if recording {
+                tr("请按快捷键…").into_owned()
+            } else {
+                self.shortcut_text(action)
+            };
+            let button = ui.button(label).small().w(150.0);
+            let button = if recording {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            if button.clicked() {
+                self.recording_shortcut = if recording { None } else { Some(action) };
+                ui.request_repaint();
+            }
+            let is_default = binding == Some(action.default_shortcut());
+            if ui
+                .button(tr("默认"))
+                .ghost()
+                .small()
+                .disabled(is_default)
+                .tooltip(tr("恢复此项默认快捷键"))
+                .clicked()
+            {
+                self.shortcuts.reset_one(action);
+                self.recording_shortcut = None;
+                save_settings(self.prefs());
+                self.notice = Some((format!("已恢复“{}”的默认快捷键", action.label()), true));
+            }
+        });
+    }
+
     fn details_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
+        let col_name = tr("名称");
+        let col_status = tr("状态");
+        let col_user = tr("用户名");
+        let col_memory = tr("内存");
+        let col_desc = tr("描述");
         let columns = [
-            TableColumn::new("名称").w_fill().sortable(),
-            TableColumn::new("状态").w(88.0).sortable(),
+            TableColumn::new(&col_name).w_fill().sortable(),
+            TableColumn::new(&col_status).w(88.0).sortable(),
             TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
-            TableColumn::new("用户名").w(100.0).sortable(),
+            TableColumn::new(&col_user).w(100.0).sortable(),
             TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
-            TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
-            TableColumn::new("描述").w(220.0).sortable(),
+            TableColumn::new(&col_memory)
+                .w(100.0)
+                .align(Align::End)
+                .sortable(),
+            TableColumn::new(&col_desc).w(220.0).sortable(),
         ];
         if self.detail_order.is_empty() {
-            ui.empty("没有匹配的进程");
+            ui.empty(tr("没有匹配的进程"));
             return;
         }
 
@@ -2339,9 +2775,13 @@ impl TaskManagerApp {
                         ui.text(&p.name).truncate();
                     });
                 });
-                row.text(p.status.label()).text_sm();
+                row.text(tr(p.status.label())).text_sm();
                 row.text(format_args!("{}", p.pid)).text_sm().mono();
-                let user = if p.user.is_empty() { "—" } else { p.user.as_str() };
+                let user = if p.user.is_empty() {
+                    "—"
+                } else {
+                    p.user.as_str()
+                };
                 row.text(user).text_sm().muted();
                 row.text(format_args!("{:.1}%", p.cpu_percent)).text_sm();
                 row.text(format_args!("{:.1} MB", mb(p.memory))).text_sm();
@@ -2377,21 +2817,25 @@ impl TaskManagerApp {
         ui.context_menu(&response.response()).children(|ui| {
             let has_proc = self.selected_pid.is_some();
             let has_file_path = has_proc && self.selected_file_path(data).is_some();
-            if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+            if ui
+                .menu_item(tr("切换到此进程"))
+                .disabled(!has_proc)
+                .clicked()
+            {
                 ctx_action = 1;
             }
             if ui
-                .menu_item("打开文件位置")
+                .menu_item(tr("打开文件位置"))
                 .disabled(!has_file_path)
                 .clicked()
             {
                 ctx_action = 4;
             }
             ui.menu_separator();
-            if ui.menu_item("结束任务").disabled(!has_proc).clicked() {
+            if ui.menu_item(tr("结束任务")).disabled(!has_proc).clicked() {
                 ctx_action = 2;
             }
-            if ui.menu_item("结束进程树").disabled(!has_proc).clicked() {
+            if ui.menu_item(tr("结束进程树")).disabled(!has_proc).clicked() {
                 ctx_action = 3;
             }
         });
@@ -2434,19 +2878,23 @@ impl TaskManagerApp {
 
     fn services_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         if data.services.is_empty() {
-            ui.empty("没有读取到服务列表。");
+            ui.empty(tr("没有读取到服务列表。"));
             return;
         }
         if self.services_view.is_empty() {
-            ui.empty("没有匹配的服务");
+            ui.empty(tr("没有匹配的服务"));
             return;
         }
+        let col_name = tr("名称");
+        let col_service = tr("服务名");
+        let col_status = tr("状态");
+        let col_start_type = tr("启动类型");
         let columns = [
-            TableColumn::new("名称").w_fill(),
-            TableColumn::new("服务名").w(190.0),
+            TableColumn::new(&col_name).w_fill(),
+            TableColumn::new(&col_service).w(190.0),
             TableColumn::new("PID").w(70.0).align(Align::End),
-            TableColumn::new("状态").w(90.0),
-            TableColumn::new("启动类型").w(86.0),
+            TableColumn::new(&col_status).w(90.0),
+            TableColumn::new(&col_start_type).w(86.0),
         ];
         let services = &data.services;
         let view = &self.services_view;
@@ -2461,8 +2909,13 @@ impl TaskManagerApp {
                     Some(pid) => row.text(format_args!("{pid}")).text_sm(),
                     None => row.text("—").text_sm().muted(),
                 };
-                row.text(if s.running { "正在运行" } else { "已停止" }).text_sm();
-                row.text(&s.start_type).text_sm().muted();
+                row.text(if s.running {
+                    tr("正在运行")
+                } else {
+                    tr("已停止")
+                })
+                .text_sm();
+                row.text(tr_fmt(&s.start_type)).text_sm().muted();
             });
     }
 
@@ -2472,27 +2925,41 @@ impl TaskManagerApp {
 
     fn process_table(&mut self, ui: &mut Ui<'_>, data: &Snapshot, mode: TableMode) {
         if self.proc_rows.is_empty() {
-            ui.empty("没有匹配的进程");
+            ui.empty(tr("没有匹配的进程"));
             return;
         }
+        let col_name = tr("名称");
+        let col_status = tr("状态");
+        let col_memory = tr("内存");
+        let col_threads = tr("线程");
+        let col_user = tr_user_column();
         if mode == TableMode::ProcessesCompact {
             let columns = [
-                TableColumn::new("名称").w_fill().sortable(),
+                TableColumn::new(&col_name).w_fill().sortable(),
                 TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
                 TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
-                TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
-                TableColumn::new("用户").w(100.0).sortable(),
+                TableColumn::new(&col_memory)
+                    .w(100.0)
+                    .align(Align::End)
+                    .sortable(),
+                TableColumn::new(&col_user).w(100.0).sortable(),
             ];
             self.render_process_table(ui, data, mode, &columns, 26.0);
         } else {
             let columns = [
-                TableColumn::new("名称").w_fill().sortable(),
-                TableColumn::new("状态").w(88.0).sortable(),
+                TableColumn::new(&col_name).w_fill().sortable(),
+                TableColumn::new(&col_status).w(88.0).sortable(),
                 TableColumn::new("PID").w(68.0).align(Align::End).sortable(),
                 TableColumn::new("CPU").w(72.0).align(Align::End).sortable(),
-                TableColumn::new("内存").w(100.0).align(Align::End).sortable(),
-                TableColumn::new("线程").w(60.0).align(Align::End).sortable(),
-                TableColumn::new("用户").w(100.0).sortable(),
+                TableColumn::new(&col_memory)
+                    .w(100.0)
+                    .align(Align::End)
+                    .sortable(),
+                TableColumn::new(&col_threads)
+                    .w(76.0)
+                    .align(Align::End)
+                    .sortable(),
+                TableColumn::new(&col_user).w(100.0).sortable(),
             ];
             self.render_process_table(ui, data, mode, &columns, 30.0);
         }
@@ -2536,12 +3003,12 @@ impl TaskManagerApp {
                                 IconName::ChevronRight
                             };
                             if ui
-                                .button("展开或折叠")
+                                .button(tr("展开或折叠"))
                                 .icon(chevron)
                                 .icon_only()
                                 .ghost()
                                 .small()
-                                .tooltip("展开或折叠")
+                                .tooltip(tr("展开或折叠"))
                                 .clicked()
                             {
                                 toggle_group = rd.group_index;
@@ -2576,9 +3043,13 @@ impl TaskManagerApp {
                     row.text(format_args!("{:.1}%", rd.cpu)).text_sm();
                     row.text(format_args!("{:.1} MB", mb(rd.mem))).text_sm();
                     let user = if rd.user.is_empty() { "—" } else { rd.user };
-                    row.text(user).text_sm().muted();
+                    if user == "多用户" {
+                        row.text(tr("多用户")).text_sm().muted();
+                    } else {
+                        row.text(user).text_sm().muted();
+                    }
                 } else {
-                    row.text(rd.status).text_sm();
+                    row.text(tr(rd.status)).text_sm();
                     match rd.pid {
                         Some(pid) => row.text(format_args!("{pid}")).text_sm().mono(),
                         None => row.text("—").text_sm().muted(),
@@ -2587,7 +3058,11 @@ impl TaskManagerApp {
                     row.text(format_args!("{:.1} MB", mb(rd.mem))).text_sm();
                     row.text(format_args!("{}", rd.threads)).text_sm();
                     let user = if rd.user.is_empty() { "—" } else { rd.user };
-                    row.text(user).text_sm().muted();
+                    if user == "多用户" {
+                        row.text(tr("多用户")).text_sm().muted();
+                    } else {
+                        row.text(user).text_sm().muted();
+                    }
                 }
             })
         };
@@ -2616,22 +3091,30 @@ impl TaskManagerApp {
             let has_proc = self.selected_pid.is_some();
             let has_file_path = self.selected_file_path(data).is_some();
             let has_kill_target = self.has_kill_target();
-            if ui.menu_item("切换到此进程").disabled(!has_proc).clicked() {
+            if ui
+                .menu_item(tr("切换到此进程"))
+                .disabled(!has_proc)
+                .clicked()
+            {
                 ctx_action = 1;
             }
             if ui
-                .menu_item("打开文件位置")
+                .menu_item(tr("打开文件位置"))
                 .disabled(!has_file_path)
                 .clicked()
             {
                 ctx_action = 4;
             }
             ui.menu_separator();
-            if ui.menu_item("结束任务").disabled(!has_kill_target).clicked() {
+            if ui
+                .menu_item(tr("结束任务"))
+                .disabled(!has_kill_target)
+                .clicked()
+            {
                 ctx_action = 2;
             }
             if ui
-                .menu_item("结束进程树")
+                .menu_item(tr("结束进程树"))
                 .disabled(!has_kill_target)
                 .clicked()
             {
@@ -2669,31 +3152,31 @@ impl TaskManagerApp {
         }
 
         let mut submit = false;
-        ui.dialog("new-task")
-            .title("新建任务")
-            .children(|ui| {
-                ui.text("Windows 将根据你输入的名称，打开相应的程序、文件夹、文档或 Internet 资源。")
-                    .text_sm()
-                    .muted();
-                ui.text("打开：");
-                ui.text_input(&mut self.task_input)
-                    .placeholder("例如：notepad.exe 或 C:\\Windows\\System32\\cmd.exe");
-                ui.checkbox(&mut self.task_elevated, "以管理员权限创建此任务");
-                ui.row().w_fill().gap(8.0).children(|ui| {
-                    ui.spacer();
-                    if ui.button("取消").clicked() {
-                        ui.close_dialog("new-task");
-                    }
-                    if ui
-                        .button("确定")
-                        .primary()
-                        .disabled(self.task_input.trim().is_empty())
-                        .clicked()
-                    {
-                        submit = true;
-                    }
-                });
+        ui.dialog("new-task").title(tr("新建任务")).children(|ui| {
+            ui.text(tr(
+                "Windows 将根据你输入的名称，打开相应的程序、文件夹、文档或 Internet 资源。",
+            ))
+            .text_sm()
+            .muted();
+            ui.text(tr("打开："));
+            ui.text_input(&mut self.task_input)
+                .placeholder(tr("例如：notepad.exe 或 C:\\Windows\\System32\\cmd.exe"));
+            ui.checkbox(&mut self.task_elevated, tr("以管理员权限创建此任务"));
+            ui.row().w_fill().gap(8.0).children(|ui| {
+                ui.spacer();
+                if ui.button(tr("取消")).clicked() {
+                    ui.close_dialog("new-task");
+                }
+                if ui
+                    .button(tr("确定"))
+                    .primary()
+                    .disabled(self.task_input.trim().is_empty())
+                    .clicked()
+                {
+                    submit = true;
+                }
             });
+        });
         if submit {
             ui.close_dialog("new-task");
             let raw = self.task_input.trim().to_string();
@@ -2716,14 +3199,25 @@ impl TaskManagerApp {
                         .map(|p| p.name.as_str())
                         .unwrap_or("进程");
                     let desc = if tree {
-                        format!("确定要结束 “{name}” (PID {pid}) 及其全部子进程吗？未保存的数据可能会丢失。")
+                        format!(
+                            "确定要结束 “{name}” (PID {pid}) 及其全部子进程吗？未保存的数据可能会丢失。"
+                        )
                     } else {
                         format!("确定要结束 “{name}” (PID {pid}) 吗？未保存的数据可能会丢失。")
                     };
                     (
-                        if tree { "结束进程树" } else { "结束任务" }.to_string(),
+                        if tree {
+                            "结束进程树"
+                        } else {
+                            "结束任务"
+                        }
+                        .to_string(),
                         desc,
-                        if tree { "结束进程树" } else { "结束进程" },
+                        if tree {
+                            "结束进程树"
+                        } else {
+                            "结束进程"
+                        },
                     )
                 }
                 ConfirmAction::KillGroup { key, tree } => {
@@ -2740,14 +3234,27 @@ impl TaskManagerApp {
                     let desc = if count == 0 {
                         format!("“{name}” 组当前已无运行中的进程。")
                     } else if *tree {
-                        format!("确定要结束 “{name}” 组的全部 {count} 个进程及其子进程吗？未保存的数据可能会丢失。")
+                        format!(
+                            "确定要结束 “{name}” 组的全部 {count} 个进程及其子进程吗？未保存的数据可能会丢失。"
+                        )
                     } else {
-                        format!("确定要结束 “{name}” 组的全部 {count} 个进程吗？未保存的数据可能会丢失。")
+                        format!(
+                            "确定要结束 “{name}” 组的全部 {count} 个进程吗？未保存的数据可能会丢失。"
+                        )
                     };
                     (
-                        if *tree { "结束进程树" } else { "结束任务" }.to_string(),
+                        if *tree {
+                            "结束进程树"
+                        } else {
+                            "结束任务"
+                        }
+                        .to_string(),
                         desc,
-                        if *tree { "结束进程树" } else { "结束进程" },
+                        if *tree {
+                            "结束进程树"
+                        } else {
+                            "结束进程"
+                        },
                     )
                 }
                 ConfirmAction::Quit => (
@@ -2767,11 +3274,14 @@ impl TaskManagerApp {
                 ),
             };
 
+            let title = tr_fmt(title);
+            let desc = tr_fmt(desc);
+            let confirm_label = tr(confirm_label);
             let confirmed = ui
                 .alert_dialog("confirm", title)
                 .description(desc)
                 .confirm(confirm_label)
-                .cancel("取消")
+                .cancel(tr("取消"))
                 .danger()
                 .confirmed();
             if confirmed {
@@ -2782,20 +3292,24 @@ impl TaskManagerApp {
         }
 
         ui.dialog("about")
-            .title("关于任务管理器")
+            .title(tr("关于任务管理器"))
             .children(|ui| {
-                ui.text("任务管理器 · 原型实现").font_bold();
-                ui.text("Rust + CPUI · CPU 渲染 · 无 GPU 依赖").text_sm().muted();
-                ui.text("v0.1.0").text_sm().muted();
-                ui.text("进程、性能、用户、详细信息、服务与应用历史来自本机实时采集；")
+                ui.text(tr("任务管理器 · 原型实现")).font_bold();
+                ui.text(tr("Rust + CPUI · CPU 渲染 · 无 GPU 依赖"))
                     .text_sm()
                     .muted();
-                ui.text("启动应用为只读展示。应用历史只统计本次运行期间。")
+                ui.text("v0.1.0").text_sm().muted();
+                ui.text(tr(
+                    "进程、性能、用户、详细信息、服务与应用历史来自本机实时采集；",
+                ))
+                .text_sm()
+                .muted();
+                ui.text(tr("启动应用为只读展示。应用历史只统计本次运行期间。"))
                     .text_sm()
                     .muted();
                 ui.row().w_fill().children(|ui| {
                     ui.spacer();
-                    if ui.button("确定").primary().clicked() {
+                    if ui.button(tr("确定")).primary().clicked() {
                         ui.close_dialog("about");
                     }
                 });
@@ -2936,6 +3450,8 @@ const REFRESH_CHOICES: [u64; 5] = [500, 1000, 2000, 5000, 10_000];
 struct Prefs {
     refresh_ms: u64,
     appearance: Appearance,
+    language: Language,
+    shortcuts: ShortcutBindings,
     show_cpu: bool,
     show_memory: bool,
     show_disk: bool,
@@ -2949,6 +3465,8 @@ impl Default for Prefs {
         Prefs {
             refresh_ms: 1000,
             appearance: Appearance::System,
+            language: Language::Simplified,
+            shortcuts: ShortcutBindings::default(),
             show_cpu: true,
             show_memory: true,
             show_disk: true,
@@ -3004,15 +3522,29 @@ fn load_settings() -> Prefs {
                     _ => Appearance::System,
                 };
             }
+            "language" => {
+                prefs.language = match value {
+                    "zh_tw" => Language::Traditional,
+                    "en_us" => Language::English,
+                    _ => Language::Simplified,
+                };
+            }
             "perf_cpu" => prefs.show_cpu = value != "0",
             "perf_memory" => prefs.show_memory = value != "0",
             "perf_disk" => prefs.show_disk = value != "0",
             "perf_gpu" => prefs.show_gpu = value != "0",
             "perf_net" => prefs.show_net = value != "0",
             "confirm_exit" => prefs.confirm_exit = value != "0",
-            _ => {}
+            _ => {
+                if let Some(id) = key.trim().strip_prefix("shortcut.") {
+                    if let Some(action) = ActionId::ALL.into_iter().find(|a| a.id() == id) {
+                        prefs.shortcuts.set_serialized(action, value);
+                    }
+                }
+            }
         }
     }
+    prefs.shortcuts.normalize();
     prefs
 }
 
@@ -3023,10 +3555,11 @@ fn save_settings(prefs: Prefs) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let body = format!(
-        "refresh_ms={}\nappearance={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
+    let mut body = format!(
+        "refresh_ms={}\nappearance={}\nlanguage={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
         prefs.refresh_ms,
         appearance_key(prefs.appearance),
+        prefs.language.key(),
         prefs.show_cpu as u8,
         prefs.show_memory as u8,
         prefs.show_disk as u8,
@@ -3034,6 +3567,14 @@ fn save_settings(prefs: Prefs) {
         prefs.show_net as u8,
         prefs.confirm_exit as u8,
     );
+    for action in ActionId::ALL {
+        let value = prefs
+            .shortcuts
+            .get(action)
+            .and_then(Shortcut::to_text)
+            .unwrap_or_else(|| "none".to_string());
+        body.push_str(&format!("shortcut.{}={value}\n", action.id()));
+    }
     let _ = std::fs::write(path, body);
 }
 
