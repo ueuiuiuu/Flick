@@ -1,0 +1,3 @@
+# The single-file HTML prototype is design documentation, not shipped code:
+# keep it in the repository but out of GitHub's language breakdown.
+prototype/task-manager.html linguist-documentation

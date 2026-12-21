@@ -26,6 +26,33 @@ fn main() {
         snap.user_name, snap.elevated, snap.process_count, snap.thread_count, snap.handle_count
     );
     println!("services {}  startup {}", snap.services.len(), snap.startup.len());
+    println!(
+        "disk active {:.1}%  read {:.1} MB/s  write {:.1} MB/s  total {:.1} GB  free {:.1} GB",
+        snap.disk_active_percent,
+        snap.disk_read_bps / 1_048_576.0,
+        snap.disk_write_bps / 1_048_576.0,
+        snap.disk_total_bytes as f64 / 1_073_741_824.0,
+        snap.disk_free_bytes as f64 / 1_073_741_824.0,
+    );
+    println!(
+        "gpu available={} name={:?} util {:.1}%  dedicated {:.2}/{:.2} GB  shared {:.2} GB",
+        snap.gpu_available,
+        snap.gpu_name,
+        snap.gpu_util_percent,
+        snap.gpu_dedicated_used as f64 / 1_073_741_824.0,
+        snap.gpu_dedicated_total as f64 / 1_073_741_824.0,
+        snap.gpu_shared_used as f64 / 1_073_741_824.0,
+    );
+    println!(
+        "net available={} wireless={} name={:?} util {:.1}%  recv {:.2} Mbps  send {:.2} Mbps  link {:.0} Mbps",
+        snap.net_available,
+        snap.net_wireless,
+        snap.net_name,
+        snap.net_util_percent,
+        snap.net_recv_bps * 8.0 / 1_000_000.0,
+        snap.net_send_bps * 8.0 / 1_000_000.0,
+        snap.net_link_bps / 1_000_000.0,
+    );
     println!();
     let mut procs: Vec<_> = snap.processes.iter().collect();
     procs.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));

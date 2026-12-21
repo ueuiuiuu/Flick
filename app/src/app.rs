@@ -24,8 +24,58 @@ use tm_metrics::{self as sys, ProcessInfo, Snapshot};
 
 const CPU_CHART: u32 = 0x2f6fed;
 const MEM_CHART: u32 = 0x7c5cff;
+const DISK_CHART: u32 = 0x2eaa6b;
+const GPU_CHART: u32 = 0xe0862f;
+const NET_CHART: u32 = 0x0891b2;
 const ICON_CACHE_LIMIT: usize = 512;
 const HISTORY_ICON_KEEP: usize = 128;
+
+#[derive(Clone, Copy)]
+enum PerfCard {
+    Cpu,
+    Memory,
+    Disk,
+    Gpu,
+    Net,
+}
+
+impl PerfCard {
+    fn title(self, data: &Snapshot) -> &'static str {
+        match self {
+            PerfCard::Cpu => "CPU",
+            PerfCard::Memory => "内存",
+            PerfCard::Disk => "磁盘",
+            PerfCard::Gpu => "GPU",
+            PerfCard::Net => {
+                if data.net_wireless {
+                    "Wi-Fi"
+                } else {
+                    "网络"
+                }
+            }
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            PerfCard::Cpu => IconName::Cpu,
+            PerfCard::Memory => IconName::Database,
+            PerfCard::Disk => IconName::HardDrive,
+            PerfCard::Gpu => IconName::Monitor,
+            PerfCard::Net => IconName::Wifi,
+        }
+    }
+
+    fn color(self) -> u32 {
+        match self {
+            PerfCard::Cpu => CPU_CHART,
+            PerfCard::Memory => MEM_CHART,
+            PerfCard::Disk => DISK_CHART,
+            PerfCard::Gpu => GPU_CHART,
+            PerfCard::Net => NET_CHART,
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Sampling bridge
@@ -190,6 +240,13 @@ pub struct TaskManagerApp {
     refresh_ms: u64,
     appearance: Appearance,
     appearance_applied: bool,
+    // 性能页显示哪些硬件资源（持久化到设置文件）
+    show_cpu: bool,
+    show_memory: bool,
+    show_disk: bool,
+    show_gpu: bool,
+    show_net: bool,
+    confirm_exit: bool,
 
     shared: Arc<Shared>,
     commands: Option<Sender<SamplerCommand>>,
@@ -221,6 +278,9 @@ pub struct TaskManagerApp {
 
     cpu_hist: [f32; 60],
     mem_hist: [f32; 60],
+    disk_hist: [f32; 60],
+    gpu_hist: [f32; 60],
+    net_hist: [f32; 60],
     history: Vec<AppHistory>,
     prev_cpu_times: HashMap<(u32, u64), f64>,
     user_rows: Vec<UserRow>,
@@ -244,7 +304,7 @@ impl TaskManagerApp {
             Ok("settings") => Page::Settings,
             _ => Page::Processes,
         };
-        let (refresh_ms, appearance) = load_settings();
+        let prefs = load_settings();
         TaskManagerApp {
             page,
             sidebar_collapsed: false,
@@ -253,9 +313,15 @@ impl TaskManagerApp {
             filter: String::new(),
             task_input: String::new(),
             task_elevated: false,
-            refresh_ms,
-            appearance,
+            refresh_ms: prefs.refresh_ms,
+            appearance: prefs.appearance,
             appearance_applied: false,
+            show_cpu: prefs.show_cpu,
+            show_memory: prefs.show_memory,
+            show_disk: prefs.show_disk,
+            show_gpu: prefs.show_gpu,
+            show_net: prefs.show_net,
+            confirm_exit: prefs.confirm_exit,
             shared: Arc::new(Shared {
                 snapshot: Mutex::new(Snapshot::default()),
                 generation: AtomicU64::new(0),
@@ -287,6 +353,9 @@ impl TaskManagerApp {
             icons: HashMap::new(),
             cpu_hist: [0.0; 60],
             mem_hist: [0.0; 60],
+            disk_hist: [0.0; 60],
+            gpu_hist: [0.0; 60],
+            net_hist: [0.0; 60],
             history: Vec::new(),
             prev_cpu_times: HashMap::new(),
             user_rows: Vec::new(),
@@ -328,14 +397,34 @@ impl TaskManagerApp {
 
         let cpu = data.cpu_percent.clamp(0.0, 100.0);
         let mem_pct = mem_percent(&data);
+        let disk = data.disk_active_percent.clamp(0.0, 100.0);
+        let gpu = if data.gpu_available {
+            data.gpu_util_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let net = if data.net_available {
+            data.net_util_percent.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
         if first {
             self.cpu_hist = [cpu; 60];
             self.mem_hist = [mem_pct; 60];
+            self.disk_hist = [disk; 60];
+            self.gpu_hist = [gpu; 60];
+            self.net_hist = [net; 60];
         } else {
             self.cpu_hist.copy_within(1.., 0);
             self.cpu_hist[59] = cpu;
             self.mem_hist.copy_within(1.., 0);
             self.mem_hist[59] = mem_pct;
+            self.disk_hist.copy_within(1.., 0);
+            self.disk_hist[59] = disk;
+            self.gpu_hist.copy_within(1.., 0);
+            self.gpu_hist[59] = gpu;
+            self.net_hist.copy_within(1.., 0);
+            self.net_hist[59] = net;
         }
 
         // Application history since this run started.
@@ -484,6 +573,32 @@ impl TaskManagerApp {
         self.selected_pid = None;
         self.proc_selected_row = None;
         self.detail_selected_row = None;
+    }
+
+    /// Summary of the processes matching the current search, or `None` when
+    /// no query is active (the callers then show system-wide values).
+    fn filtered_summary(&self, data: &Snapshot) -> Option<ProcSummary> {
+        let query = self.filter.trim();
+        if query.is_empty() {
+            return None;
+        }
+        let pid_query: Option<u32> = query.parse().ok();
+        let mut summary = ProcSummary {
+            count: 0,
+            cpu: 0.0,
+            memory: 0,
+        };
+        for p in &data.processes {
+            let name_match = contains_ci(&p.name, query);
+            let user_match = !p.user.is_empty() && contains_ci(&p.user, query);
+            let pid_match = pid_query == Some(p.pid);
+            if name_match || user_match || pid_match {
+                summary.count += 1;
+                summary.cpu += p.cpu_percent;
+                summary.memory = summary.memory.saturating_add(p.memory);
+            }
+        }
+        Some(summary)
     }
 
     fn has_kill_target(&self) -> bool {
@@ -1107,6 +1222,12 @@ impl TaskManagerApp {
 
     fn status_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         let surface = ui.theme().surface;
+        // A search on the process pages narrows the status line to the matches.
+        let subset = if matches!(self.page, Page::Processes | Page::Details) {
+            self.filtered_summary(data)
+        } else {
+            None
+        };
         ui.row()
             .w_fill()
             .h(30.0)
@@ -1116,14 +1237,26 @@ impl TaskManagerApp {
             .bg(surface)
             .bordered()
             .children(|ui| {
-                ui.text(format_args!(
-                    "进程 {} · CPU {:.0}% · 内存 {:.0}%",
-                    data.process_count,
-                    data.cpu_percent,
-                    mem_percent(data)
-                ))
-                .text_sm()
-                .muted();
+                if let Some(s) = subset {
+                    ui.text(format_args!(
+                        "进程 {}/{} · CPU {:.0}% · 内存 {:.0}%",
+                        s.count,
+                        data.process_count,
+                        s.cpu.min(100.0),
+                        pct_of(s.memory, data.memory_total)
+                    ))
+                    .text_sm()
+                    .muted();
+                } else {
+                    ui.text(format_args!(
+                        "进程 {} · CPU {:.0}% · 内存 {:.0}%",
+                        data.process_count,
+                        data.cpu_percent,
+                        mem_percent(data)
+                    ))
+                    .text_sm()
+                    .muted();
+                }
                 ui.spacer();
                 self.classic_menus(ui, data);
                 ui.spacer();
@@ -1161,8 +1294,12 @@ impl TaskManagerApp {
                     }
                     ui.menu_separator();
                     if ui.menu_item("退出管理器").clicked() {
-                        self.pending_confirm = Some(ConfirmAction::Quit);
-                        ui.open_dialog("confirm");
+                        if self.confirm_exit {
+                            self.pending_confirm = Some(ConfirmAction::Quit);
+                            ui.open_dialog("confirm");
+                        } else {
+                            ui.quit();
+                        }
                     }
                 });
                 ui.submenu("选项").children(|ui| {
@@ -1279,6 +1416,19 @@ impl TaskManagerApp {
         let mem_pct = mem_percent(data);
         let used_gb = gb(data.memory_used);
         let total_gb = gb(data.memory_total);
+        // With a search active, the summary cards describe the matches only:
+        // their share of the system CPU and physical memory, not whole-machine
+        // totals.
+        let subset = self.filtered_summary(data);
+        let filtered = subset.is_some();
+        let count = subset.as_ref().map_or(data.process_count as usize, |s| s.count);
+        let cpu_shown = subset
+            .as_ref()
+            .map_or(data.cpu_percent, |s| s.cpu.min(100.0));
+        let mem_shown = subset.as_ref().map_or(data.memory_used, |s| s.memory);
+        let mem_pct_shown = subset
+            .as_ref()
+            .map_or(mem_pct, |s| pct_of(s.memory, data.memory_total));
 
         ui.row().w_fill().gap(8.0).children(|ui| {
             stat_card(
@@ -1286,10 +1436,16 @@ impl TaskManagerApp {
                 IconName::Layers,
                 "进程",
                 |ui| {
-                    ui.text(format_args!("{}", data.process_count)).font_bold();
+                    ui.text(format_args!("{count}")).font_bold();
                 },
                 |ui| {
-                    ui.text("所有进程").text_sm().muted();
+                    if filtered {
+                        ui.text(format_args!("筛选自 {} 个进程", data.process_count))
+                            .text_sm()
+                            .muted();
+                    } else {
+                        ui.text("所有进程").text_sm().muted();
+                    }
                 },
             );
             stat_card(
@@ -1297,12 +1453,18 @@ impl TaskManagerApp {
                 IconName::Heart,
                 "CPU 使用率",
                 |ui| {
-                    ui.text(format_args!("{:.0}%", data.cpu_percent)).font_bold();
+                    ui.text(format_args!("{cpu_shown:.0}%")).font_bold();
                 },
                 |ui| {
-                    ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
-                        .text_sm()
-                        .muted();
+                    if filtered {
+                        ui.text(format_args!("{count} 个进程合计"))
+                            .text_sm()
+                            .muted();
+                    } else {
+                        ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
+                            .text_sm()
+                            .muted();
+                    }
                 },
             );
             stat_card(
@@ -1310,12 +1472,21 @@ impl TaskManagerApp {
                 IconName::Cpu,
                 "内存使用率",
                 |ui| {
-                    ui.text(format_args!("{:.0}%", mem_pct)).font_bold();
+                    ui.text(format_args!("{mem_pct_shown:.0}%")).font_bold();
                 },
                 |ui| {
-                    ui.text(format_args!("{used_gb:.1} / {total_gb:.1} GB"))
+                    if filtered {
+                        ui.text(format_args!(
+                            "{:.1} / {total_gb:.1} GB",
+                            gb(mem_shown)
+                        ))
                         .text_sm()
                         .muted();
+                    } else {
+                        ui.text(format_args!("{used_gb:.1} / {total_gb:.1} GB"))
+                            .text_sm()
+                            .muted();
+                    }
                 },
             );
             stat_card(
@@ -1342,22 +1513,6 @@ impl TaskManagerApp {
     }
 
     fn performance_page(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
-        let surface = ui.theme().surface;
-        let mem_pct = mem_percent(data);
-        let used_gb = gb(data.memory_used);
-        let total_gb = gb(data.memory_total);
-        let avail_gb = gb(data.memory_available);
-        let commit_used_gb = gb(data.commit_used);
-        let commit_limit_gb = gb(data.commit_limit);
-        let base_ghz = data.cpu_base_mhz as f32 / 1000.0;
-        let uptime = data.uptime_secs;
-        let (days, hours, minutes, seconds) = (
-            uptime / 86_400,
-            (uptime % 86_400) / 3_600,
-            (uptime % 3_600) / 60,
-            uptime % 60,
-        );
-
         ui.row().w_fill().gap(14.0).items_center().children(|ui| {
             ui.text("系统摘要").text_sm().font_bold();
             ui.text(format_args!("进程 {}", data.process_count)).text_sm().muted();
@@ -1372,31 +1527,310 @@ impl TaskManagerApp {
             .muted();
         });
 
-        let cpu_hist = &self.cpu_hist;
-        let mem_hist = &self.mem_hist;
-        let cpu_color = Color::hex(CPU_CHART);
-        let mem_color = Color::hex(MEM_CHART);
+        let (win_w, _) = ui.window_size();
+        let sidebar_w = if self.sidebar_collapsed { 0.0 } else { 196.0 };
+        let rail_w = 200.0;
+        let right_w = (win_w - sidebar_w - 24.0 - rail_w - 12.0).max(0.0);
+        let all_on = self.show_cpu
+            && self.show_memory
+            && self.show_disk
+            && self.show_gpu
+            && self.show_net;
+        let all_off = !(self.show_cpu
+            || self.show_memory
+            || self.show_disk
+            || self.show_gpu
+            || self.show_net);
 
         ui.row().w_fill().h_fill().gap(12.0).children(|ui| {
-            // ---- CPU card -------------------------------------------------
-            ui.column()
-                .w_fill()
-                .h_fill()
-                .p(14.0)
-                .gap(6.0)
-                .bg(surface)
-                .bordered()
-                .rounded(10.0)
-                .children(|ui| {
+            // 左侧资源列表：小卡片兼作选择器，点击切换该资源是否在主区域显示。
+            ui.column().w(rail_w).h_fill().gap(8.0).children(|ui| {
+                ui.row().w_fill().items_center().gap(4.0).children(|ui| {
+                    ui.text("资源").text_sm().muted();
+                    ui.spacer();
+                    // 两个按钮始终可见，仅在已全部显示/全部取消时禁用，
+                    // 避免点击后按钮文字突然消失。
+                    if ui
+                        .button("全部显示")
+                        .ghost()
+                        .small()
+                        .disabled(all_on)
+                        .clicked()
+                    {
+                        self.show_cpu = true;
+                        self.show_memory = true;
+                        self.show_disk = true;
+                        self.show_gpu = true;
+                        self.show_net = true;
+                        save_settings(self.prefs());
+                    }
+                    if ui
+                        .button("全部取消")
+                        .ghost()
+                        .small()
+                        .disabled(all_off)
+                        .clicked()
+                    {
+                        self.show_cpu = false;
+                        self.show_memory = false;
+                        self.show_disk = false;
+                        self.show_gpu = false;
+                        self.show_net = false;
+                        save_settings(self.prefs());
+                    }
+                });
+                self.perf_tile(ui, data, PerfCard::Cpu);
+                self.perf_tile(ui, data, PerfCard::Memory);
+                self.perf_tile(ui, data, PerfCard::Disk);
+                self.perf_tile(ui, data, PerfCard::Gpu);
+                self.perf_tile(ui, data, PerfCard::Net);
+            });
+
+            // 右侧：只显示在资源列表里选中的资源。
+            ui.column().w_fill().h_fill().gap(12.0).children(|ui| {
+                let mut cards = [PerfCard::Cpu; 5];
+                let mut count = 0usize;
+                if self.show_cpu {
+                    cards[count] = PerfCard::Cpu;
+                    count += 1;
+                }
+                if self.show_memory {
+                    cards[count] = PerfCard::Memory;
+                    count += 1;
+                }
+                if self.show_disk {
+                    cards[count] = PerfCard::Disk;
+                    count += 1;
+                }
+                if self.show_gpu {
+                    cards[count] = PerfCard::Gpu;
+                    count += 1;
+                }
+                if self.show_net {
+                    cards[count] = PerfCard::Net;
+                    count += 1;
+                }
+                if count == 0 {
+                    // 水平、垂直都居中显示提示。
+                    ui.column()
+                        .w_fill()
+                        .h_fill()
+                        .items_center()
+                        .children(|ui| {
+                            ui.spacer();
+                            ui.text("点击左侧资源卡片，选择要显示的内容（可多选）。")
+                                .text_sm()
+                                .muted();
+                            ui.spacer();
+                        });
+                    return;
+                }
+                let per_row = if right_w >= 620.0 { 2 } else { 1 };
+                let rows_count = count.div_ceil(per_row);
+                let chart_h = if rows_count >= 2 { 84.0 } else { 180.0 };
+                // Fixed card height gives the scroll area a real content height:
+                // with all five sections shown the last row falls below the
+                // viewport and the right pane scrolls vertically.
+                let card_h = chart_h + 174.0;
+                ui.scroll().w_fill().h_fill().gap(12.0).children(|ui| {
+                    for chunk in cards[..count].chunks(per_row) {
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            for &card in chunk {
+                                self.perf_card(ui, data, card, chart_h, card_h);
+                            }
+                        });
+                    }
+                });
+            });
+        });
+    }
+
+    /// One resource tile in the performance rail. It shows a live value and a
+    /// sparkline, and toggles whether that resource's card is shown on the right.
+    fn perf_tile(&mut self, ui: &mut Ui<'_>, data: &Snapshot, card: PerfCard) {
+        let selected = match card {
+            PerfCard::Cpu => self.show_cpu,
+            PerfCard::Memory => self.show_memory,
+            PerfCard::Disk => self.show_disk,
+            PerfCard::Gpu => self.show_gpu,
+            PerfCard::Net => self.show_net,
+        };
+        let t = ui.theme();
+        // Quiet selection: neutral card with a 1px accent ring. Hovering
+        // strengthens the ring; pressing tints it so a click registers
+        // visually even before the right-hand panels change.
+        let frame = if selected { t.accent } else { t.border };
+        let frame_hover = if selected { t.accent_hover } else { t.border_strong };
+        let frame_active = if selected { t.accent_active } else { t.accent };
+        let inner = t.surface;
+        let hist: &[f32] = match card {
+            PerfCard::Cpu => &self.cpu_hist,
+            PerfCard::Memory => &self.mem_hist,
+            PerfCard::Disk => &self.disk_hist,
+            PerfCard::Gpu => &self.gpu_hist,
+            PerfCard::Net => &self.net_hist,
+        };
+        let color = Color::hex(card.color());
+        let (_, resp) = ui
+            .column()
+            .w_fill()
+            .h(96.0)
+            .p(1.0)
+            .bg(frame)
+            .rounded(11.0)
+            .hover(move |style| style.bg(frame_hover))
+            .active(move |style| style.bg(frame_active))
+            .children_with_response(|ui| {
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .px(9.0)
+                    .py(7.0)
+                    .gap(3.0)
+                    .bg(inner)
+                    .rounded(10.0)
+                    .children(|ui| {
+                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                            ui.icon(card.icon());
+                            ui.text(card.title(data)).font_bold();
+                            ui.spacer();
+                            match card {
+                                PerfCard::Cpu => {
+                                    ui.text(format_args!("{:.0}%", data.cpu_percent))
+                                        .font_bold()
+                                }
+                                PerfCard::Memory => {
+                                    ui.text(format_args!("{:.0}%", mem_percent(data)))
+                                        .font_bold()
+                                }
+                                PerfCard::Disk => {
+                                    ui.text(format_args!("{:.0}%", data.disk_active_percent))
+                                        .font_bold()
+                                }
+                                PerfCard::Gpu => {
+                                    if data.gpu_available {
+                                        ui.text(format_args!("{:.0}%", data.gpu_util_percent))
+                                            .font_bold()
+                                    } else {
+                                        ui.text("—").font_bold()
+                                    }
+                                }
+                                PerfCard::Net => {
+                                    if data.net_available {
+                                        ui.text(format_args!(
+                                            "{:.0}%",
+                                            data.net_util_percent
+                                        ))
+                                        .font_bold()
+                                    } else {
+                                        ui.text("—").font_bold()
+                                    }
+                                }
+                            };
+                        });
+                        tm_cpui::chart::sparkline(ui, hist, 100.0, color, 34.0);
+                        match card {
+                            PerfCard::Cpu => {
+                                ui.text(format_args!("{} 个逻辑处理器", data.logical_cores))
+                                    .text_sm()
+                                    .muted();
+                            }
+                            PerfCard::Memory => {
+                                ui.text(format_args!(
+                                    "{:.1} / {:.1} GB",
+                                    gb(data.memory_used),
+                                    gb(data.memory_total)
+                                ))
+                                .text_sm()
+                                .muted();
+                            }
+                            PerfCard::Disk => {
+                                ui.text(format_args!(
+                                    "读 {:.1} · 写 {:.1} MB/s",
+                                    data.disk_read_bps / 1_048_576.0,
+                                    data.disk_write_bps / 1_048_576.0
+                                ))
+                                .text_sm()
+                                .muted()
+                                .truncate();
+                            }
+                            PerfCard::Gpu => {
+                                if data.gpu_name.is_empty() {
+                                    ui.text("未检测到 GPU").text_sm().muted().truncate();
+                                } else {
+                                    ui.text(&data.gpu_name).text_sm().muted().truncate();
+                                }
+                            }
+                            PerfCard::Net => {
+                                if data.net_name.is_empty() {
+                                    ui.text("未检测到网络适配器").text_sm().muted().truncate();
+                                } else {
+                                    ui.text(&data.net_name).text_sm().muted().truncate();
+                                }
+                            }
+                        };
+                    });
+            });
+        if resp.clicked() {
+            match card {
+                PerfCard::Cpu => self.show_cpu = !self.show_cpu,
+                PerfCard::Memory => self.show_memory = !self.show_memory,
+                PerfCard::Disk => self.show_disk = !self.show_disk,
+                PerfCard::Gpu => self.show_gpu = !self.show_gpu,
+                PerfCard::Net => self.show_net = !self.show_net,
+            }
+            save_settings(self.prefs());
+        }
+    }
+
+    fn perf_card(
+        &mut self,
+        ui: &mut Ui<'_>,
+        data: &Snapshot,
+        card: PerfCard,
+        chart_h: f32,
+        card_h: f32,
+    ) {
+        let surface = ui.theme().surface;
+        let cpu_hist = &self.cpu_hist;
+        let mem_hist = &self.mem_hist;
+        let disk_hist = &self.disk_hist;
+        let gpu_hist = &self.gpu_hist;
+        let net_hist = &self.net_hist;
+        ui.column()
+            .w_fill()
+            .h(card_h)
+            .p(14.0)
+            .gap(6.0)
+            .bg(surface)
+            .bordered()
+            .rounded(10.0)
+            .children(|ui| match card {
+                PerfCard::Cpu => {
+                    let cpu_pct = data.cpu_percent;
+                    let base_ghz = data.cpu_base_mhz as f32 / 1000.0;
+                    let uptime = data.uptime_secs;
+                    let (days, hours, minutes, seconds) = (
+                        uptime / 86_400,
+                        (uptime % 86_400) / 3_600,
+                        (uptime % 3_600) / 60,
+                        uptime % 60,
+                    );
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).children(|ui| {
                             ui.text("CPU").font_bold();
                             ui.text("利用率").text_sm().muted();
                         });
                         ui.spacer();
-                        ui.text(format_args!("{:.0}%", data.cpu_percent)).font_bold();
+                        ui.text(format_args!("{cpu_pct:.0}%")).font_bold();
                     });
-                    tm_cpui::chart::line_chart(ui, cpu_hist, 100.0, cpu_color, 180.0);
+                    tm_cpui::chart::line_chart(
+                        ui,
+                        cpu_hist,
+                        100.0,
+                        Color::hex(CPU_CHART),
+                        chart_h,
+                    );
                     ui.row().w_fill().children(|ui| {
                         ui.text("60 秒前").text_sm().muted();
                         ui.spacer();
@@ -1416,18 +1850,14 @@ impl TaskManagerApp {
                         stat_pair(ui, "线程", format_args!("{}", data.thread_count));
                         stat_pair(ui, "句柄", format_args!("{}", data.handle_count));
                     });
-                });
-
-            // ---- Memory card ----------------------------------------------
-            ui.column()
-                .w_fill()
-                .h_fill()
-                .p(14.0)
-                .gap(6.0)
-                .bg(surface)
-                .bordered()
-                .rounded(10.0)
-                .children(|ui| {
+                }
+                PerfCard::Memory => {
+                    let mem_pct = mem_percent(data);
+                    let used_gb = gb(data.memory_used);
+                    let total_gb = gb(data.memory_total);
+                    let avail_gb = gb(data.memory_available);
+                    let commit_used_gb = gb(data.commit_used);
+                    let commit_limit_gb = gb(data.commit_limit);
                     ui.row().w_fill().items_center().children(|ui| {
                         ui.column().gap(1.0).children(|ui| {
                             ui.text("内存").font_bold();
@@ -1436,9 +1866,15 @@ impl TaskManagerApp {
                                 .muted();
                         });
                         ui.spacer();
-                        ui.text(format_args!("{:.0}%", mem_pct)).font_bold();
+                        ui.text(format_args!("{mem_pct:.0}%")).font_bold();
                     });
-                    tm_cpui::chart::line_chart(ui, mem_hist, 100.0, mem_color, 180.0);
+                    tm_cpui::chart::line_chart(
+                        ui,
+                        mem_hist,
+                        100.0,
+                        Color::hex(MEM_CHART),
+                        chart_h,
+                    );
                     ui.row().w_fill().children(|ui| {
                         ui.text("60 秒前").text_sm().muted();
                         ui.spacer();
@@ -1458,8 +1894,176 @@ impl TaskManagerApp {
                         stat_pair(ui, "使用率", format_args!("{mem_pct:.0}%"));
                         stat_pair(ui, "逻辑处理器", format_args!("{}", data.logical_cores));
                     });
-                });
-        });
+                }
+                PerfCard::Disk => {
+                    let active = data.disk_active_percent;
+                    let read_mb = data.disk_read_bps / 1_048_576.0;
+                    let write_mb = data.disk_write_bps / 1_048_576.0;
+                    let total_gb = gb(data.disk_total_bytes);
+                    let free_gb = gb(data.disk_free_bytes);
+                    let used_gb = gb(data.disk_total_bytes.saturating_sub(data.disk_free_bytes));
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text("磁盘").font_bold();
+                            ui.text("所有物理磁盘 · 活动时间").text_sm().muted();
+                        });
+                        ui.spacer();
+                        ui.text(format_args!("{active:.0}%")).font_bold();
+                    });
+                    tm_cpui::chart::line_chart(
+                        ui,
+                        disk_hist,
+                        100.0,
+                        Color::hex(DISK_CHART),
+                        chart_h,
+                    );
+                    ui.row().w_fill().children(|ui| {
+                        ui.text("60 秒前").text_sm().muted();
+                        ui.spacer();
+                        ui.text("现在").text_sm().muted();
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "读取", format_args!("{read_mb:.1} MB/s"));
+                        stat_pair(ui, "写入", format_args!("{write_mb:.1} MB/s"));
+                        stat_pair(ui, "总容量", format_args!("{total_gb:.1} GB"));
+                    });
+                    ui.row().w_fill().gap(12.0).children(|ui| {
+                        stat_pair(ui, "已用", format_args!("{used_gb:.1} GB"));
+                        stat_pair(ui, "可用", format_args!("{free_gb:.1} GB"));
+                        stat_pair(ui, "活动时间", format_args!("{active:.0}%"));
+                    });
+                }
+                PerfCard::Gpu => {
+                    let util = data.gpu_util_percent;
+                    let used_gb = gb(data.gpu_dedicated_used);
+                    let total_gb = gb(data.gpu_dedicated_total);
+                    let shared_gb = gb(data.gpu_shared_used);
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text("GPU").font_bold();
+                            if data.gpu_name.is_empty() {
+                                ui.text("显卡").text_sm().muted();
+                            } else {
+                                ui.text(&data.gpu_name).text_sm().muted().truncate();
+                            }
+                        });
+                        ui.spacer();
+                        ui.text(format_args!("{util:.0}%")).font_bold();
+                    });
+                    if !data.gpu_available {
+                        ui.empty(
+                            "未检测到 GPU 性能计数器（可能没有独立显卡或运行在虚拟机中）。",
+                        );
+                    } else {
+                        tm_cpui::chart::line_chart(
+                            ui,
+                            gpu_hist,
+                            100.0,
+                            Color::hex(GPU_CHART),
+                            chart_h,
+                        );
+                        ui.row().w_fill().children(|ui| {
+                            ui.text("60 秒前").text_sm().muted();
+                            ui.spacer();
+                            ui.text("现在").text_sm().muted();
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(
+                                ui,
+                                "专用显存",
+                                format_args!("{used_gb:.1} / {total_gb:.1} GB"),
+                            );
+                            stat_pair(ui, "共享内存", format_args!("{shared_gb:.1} GB"));
+                            stat_pair(ui, "利用率", format_args!("{util:.0}%"));
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(
+                                ui,
+                                "显卡",
+                                format_args!(
+                                    "{}",
+                                    if data.gpu_name.is_empty() {
+                                        "GPU"
+                                    } else {
+                                        data.gpu_name.as_str()
+                                    }
+                                ),
+                            );
+                        });
+                    }
+                }
+                PerfCard::Net => {
+                    let util = data.net_util_percent;
+                    let recv_mbps = data.net_recv_bps * 8.0 / 1_000_000.0;
+                    let send_mbps = data.net_send_bps * 8.0 / 1_000_000.0;
+                    let link_bps = data.net_link_bps;
+                    let title = if data.net_wireless { "Wi-Fi" } else { "网络" };
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).min_w(0.0).children(|ui| {
+                            ui.text(title).font_bold();
+                            if data.net_name.is_empty() {
+                                ui.text("网络适配器").text_sm().muted();
+                            } else {
+                                ui.text(&data.net_name).text_sm().muted().truncate();
+                            }
+                        });
+                        ui.spacer();
+                        if data.net_available {
+                            ui.text(format_args!("{util:.0}%")).font_bold();
+                        } else {
+                            ui.text("—").font_bold();
+                        }
+                    });
+                    if !data.net_available {
+                        ui.empty("未检测到网络适配器或网络性能计数器。");
+                    } else {
+                        tm_cpui::chart::line_chart(
+                            ui,
+                            net_hist,
+                            100.0,
+                            Color::hex(NET_CHART),
+                            chart_h,
+                        );
+                        ui.row().w_fill().children(|ui| {
+                            ui.text("60 秒前").text_sm().muted();
+                            ui.spacer();
+                            ui.text("现在").text_sm().muted();
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(ui, "发送", format_args!("{send_mbps:.2} Mbps"));
+                            stat_pair(ui, "接收", format_args!("{recv_mbps:.2} Mbps"));
+                            if link_bps >= 1_000_000_000.0 {
+                                stat_pair(
+                                    ui,
+                                    "链路速度",
+                                    format_args!("{:.1} Gbps", link_bps / 1_000_000_000.0),
+                                );
+                            } else {
+                                stat_pair(
+                                    ui,
+                                    "链路速度",
+                                    format_args!("{:.0} Mbps", link_bps / 1_000_000.0),
+                                );
+                            }
+                        });
+                        ui.row().w_fill().gap(12.0).children(|ui| {
+                            stat_pair(
+                                ui,
+                                "适配器",
+                                format_args!(
+                                    "{}",
+                                    if data.net_name.is_empty() {
+                                        title
+                                    } else {
+                                        data.net_name.as_str()
+                                    }
+                                ),
+                            );
+                            stat_pair(ui, "利用率", format_args!("{util:.0}%"));
+                        });
+                    }
+                }
+            });
     }
 
     fn history_page(&mut self, ui: &mut Ui<'_>, _data: &Snapshot) {
@@ -1620,6 +2224,19 @@ impl TaskManagerApp {
             });
     }
 
+    fn prefs(&self) -> Prefs {
+        Prefs {
+            refresh_ms: self.refresh_ms,
+            appearance: self.appearance,
+            show_cpu: self.show_cpu,
+            show_memory: self.show_memory,
+            show_disk: self.show_disk,
+            show_gpu: self.show_gpu,
+            show_net: self.show_net,
+            confirm_exit: self.confirm_exit,
+        }
+    }
+
     fn settings_page(&mut self, ui: &mut Ui<'_>) {
         let surface = ui.theme().surface;
         ui.column()
@@ -1650,7 +2267,7 @@ impl TaskManagerApp {
                         if let Some(tx) = &self.commands {
                             let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
                         }
-                        save_settings(self.refresh_ms, self.appearance);
+                        save_settings(self.prefs());
                     }
                 });
                 ui.row().w_fill().items_center().children(|ui| {
@@ -1669,7 +2286,44 @@ impl TaskManagerApp {
                     let changed = ui.select(&mut self.appearance, &looks).changed();
                     if changed {
                         ui.set_appearance(self.appearance);
-                        save_settings(self.refresh_ms, self.appearance);
+                        save_settings(self.prefs());
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("退出前确认").font_bold();
+                        ui.text("点击右上角关闭或选择“退出管理器”时先弹出确认框；默认关闭")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    if ui.checkbox(&mut self.confirm_exit, "开启").changed() {
+                        save_settings(self.prefs());
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.column().gap(1.0).children(|ui| {
+                        ui.text("恢复默认设置").font_bold();
+                        ui.text("刷新频率、外观、性能页显示内容与退出确认都恢复为初始值")
+                            .text_sm()
+                            .muted();
+                    });
+                    ui.spacer();
+                    if ui.button("恢复默认").clicked() {
+                        self.refresh_ms = 1000;
+                        self.appearance = Appearance::System;
+                        self.show_cpu = true;
+                        self.show_memory = true;
+                        self.show_disk = true;
+                        self.show_gpu = true;
+                        self.show_net = true;
+                        self.confirm_exit = false;
+                        if let Some(tx) = &self.commands {
+                            let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                        }
+                        ui.set_appearance(self.appearance);
+                        save_settings(self.prefs());
+                        self.notice = Some(("已恢复默认设置".to_string(), true));
                     }
                 });
             });
@@ -2146,6 +2800,7 @@ impl TaskManagerApp {
                 .alert_dialog("confirm", title)
                 .description(desc)
                 .confirm(confirm_label)
+                .cancel("取消")
                 .danger()
                 .confirmed();
             if confirmed {
@@ -2272,7 +2927,7 @@ impl App for TaskManagerApp {
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
-        if self.quit_confirmed {
+        if self.quit_confirmed || !self.confirm_exit {
             return true;
         }
         self.request_quit_confirm = true;
@@ -2300,11 +2955,38 @@ fn refresh_text(ms: u64) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Persisted settings (refresh interval + appearance)
+// Persisted settings: refresh interval, appearance and performance sections
 // Stored as a tiny key=value file under %APPDATA%\FlickTaskManager.
 // ---------------------------------------------------------------------------
 
 const REFRESH_CHOICES: [u64; 5] = [500, 1000, 2000, 5000, 10_000];
+
+#[derive(Clone, Copy)]
+struct Prefs {
+    refresh_ms: u64,
+    appearance: Appearance,
+    show_cpu: bool,
+    show_memory: bool,
+    show_disk: bool,
+    show_gpu: bool,
+    show_net: bool,
+    confirm_exit: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            refresh_ms: 1000,
+            appearance: Appearance::System,
+            show_cpu: true,
+            show_memory: true,
+            show_disk: true,
+            show_gpu: true,
+            show_net: true,
+            confirm_exit: false,
+        }
+    }
+}
 
 fn settings_path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("LOCALAPPDATA"))?;
@@ -2323,41 +3005,47 @@ fn appearance_key(appearance: Appearance) -> &'static str {
     }
 }
 
-fn load_settings() -> (u64, Appearance) {
-    let mut refresh_ms = 1000u64;
-    let mut appearance = Appearance::System;
+fn load_settings() -> Prefs {
+    let mut prefs = Prefs::default();
     let Some(path) = settings_path() else {
-        return (refresh_ms, appearance);
+        return prefs;
     };
     let Ok(text) = std::fs::read_to_string(path) else {
-        return (refresh_ms, appearance);
+        return prefs;
     };
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
+        let value = value.trim();
         match key.trim() {
             "refresh_ms" => {
-                if let Ok(ms) = value.trim().parse::<u64>() {
+                if let Ok(ms) = value.parse::<u64>() {
                     if REFRESH_CHOICES.contains(&ms) {
-                        refresh_ms = ms;
+                        prefs.refresh_ms = ms;
                     }
                 }
             }
             "appearance" => {
-                appearance = match value.trim() {
+                prefs.appearance = match value {
                     "light" => Appearance::Light,
                     "dark" => Appearance::Dark,
                     _ => Appearance::System,
                 };
             }
+            "perf_cpu" => prefs.show_cpu = value != "0",
+            "perf_memory" => prefs.show_memory = value != "0",
+            "perf_disk" => prefs.show_disk = value != "0",
+            "perf_gpu" => prefs.show_gpu = value != "0",
+            "perf_net" => prefs.show_net = value != "0",
+            "confirm_exit" => prefs.confirm_exit = value != "0",
             _ => {}
         }
     }
-    (refresh_ms, appearance)
+    prefs
 }
 
-fn save_settings(refresh_ms: u64, appearance: Appearance) {
+fn save_settings(prefs: Prefs) {
     let Some(path) = settings_path() else {
         return;
     };
@@ -2365,11 +3053,32 @@ fn save_settings(refresh_ms: u64, appearance: Appearance) {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "refresh_ms={}\nappearance={}\n",
-        refresh_ms,
-        appearance_key(appearance)
+        "refresh_ms={}\nappearance={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
+        prefs.refresh_ms,
+        appearance_key(prefs.appearance),
+        prefs.show_cpu as u8,
+        prefs.show_memory as u8,
+        prefs.show_disk as u8,
+        prefs.show_gpu as u8,
+        prefs.show_net as u8,
+        prefs.confirm_exit as u8,
     );
     let _ = std::fs::write(path, body);
+}
+
+/// One entry of a search-filtered process summary on the 进程 page.
+struct ProcSummary {
+    count: usize,
+    cpu: f32,
+    memory: u64,
+}
+
+fn pct_of(value: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (value as f64 / total as f64 * 100.0) as f32
+    }
 }
 
 fn mem_percent(data: &Snapshot) -> f32 {
