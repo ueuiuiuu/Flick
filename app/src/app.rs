@@ -29,6 +29,8 @@ const MEM_CHART: u32 = 0x7c5cff;
 const DISK_CHART: u32 = 0x2eaa6b;
 const GPU_CHART: u32 = 0xe0862f;
 const NET_CHART: u32 = 0x0891b2;
+const ICON_CACHE_LIMIT: usize = 512;
+const HISTORY_ICON_KEEP: usize = 128;
 
 #[derive(Clone, Copy)]
 enum PerfCard {
@@ -157,6 +159,7 @@ fn sampler_loop(
 
 struct AppHistory {
     name: String,
+    icon_key: String,
     cpu_secs: f64,
     mem_sum: f64,
     samples: u32,
@@ -624,10 +627,17 @@ impl TaskManagerApp {
             let key = (p.pid, p.create_time);
             let prev = self.prev_cpu_times.insert(key, p.cpu_time_secs);
             let index = match self.history.iter().position(|h| h.name == p.name) {
-                Some(i) => i,
+                Some(i) => {
+                    let h = &mut self.history[i];
+                    if (h.icon_key.is_empty() || h.icon_key == h.name) && !p.path.is_empty() {
+                        h.icon_key = p.path.clone();
+                    }
+                    i
+                }
                 None => {
                     self.history.push(AppHistory {
                         name: p.name.clone(),
+                        icon_key: icon_key(p).to_string(),
                         cpu_secs: 0.0,
                         mem_sum: 0.0,
                         samples: 0,
@@ -874,6 +884,20 @@ impl TaskManagerApp {
                     sys::icon_rgba(key).and_then(|(w, h, rgba)| Bitmap::from_rgba(w, h, rgba));
                 self.icons.insert(key.to_string(), bitmap);
             }
+        }
+        if self.icons.len() > ICON_CACHE_LIMIT {
+            let mut keep: HashSet<&str> = HashSet::with_capacity(
+                data.processes.len() + self.history.len().min(HISTORY_ICON_KEEP),
+            );
+            for p in &data.processes {
+                keep.insert(icon_key(p));
+            }
+            for h in self.history.iter().take(HISTORY_ICON_KEEP) {
+                if !h.icon_key.is_empty() {
+                    keep.insert(h.icon_key.as_str());
+                }
+            }
+            self.icons.retain(|k, _| keep.contains(k.as_str()));
         }
     }
 
@@ -2354,6 +2378,7 @@ impl TaskManagerApp {
         ];
         let history = &self.history;
         let view = &self.history_view;
+        let icons = &self.icons;
         ui.table(&columns, view.len())
             .h_fill()
             .row_height(30.0)
@@ -2361,7 +2386,11 @@ impl TaskManagerApp {
                 let h = &history[view[i]];
                 row.cell(|ui| {
                     ui.row().gap(8.0).items_center().children(|ui| {
-                        ui.icon(proc_icon(&h.name));
+                        if let Some(bitmap) = icons.get(&h.icon_key).and_then(|e| e.as_ref()) {
+                            ui.image(bitmap).size(16, 16);
+                        } else {
+                            ui.icon(proc_icon(&h.name)).size(16.0);
+                        }
                         ui.text(&h.name).truncate();
                     });
                 });
