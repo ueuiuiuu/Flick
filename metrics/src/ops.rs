@@ -442,6 +442,32 @@ pub fn run_task(raw: &str, elevated: bool) -> Result<(), String> {
     res
 }
 
+/// Opens an http(s) URL with the user's default browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("无法打开链接：地址为空".to_string());
+    }
+    let verb = wide("open");
+    let file = wide(url);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: 0x0000_0400, // SEE_MASK_FLAG_NO_UI
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|e| format!("无法打开链接：{}", err_text(&e)))?;
+    if !info.hProcess.0.is_null() {
+        unsafe {
+            let _ = CloseHandle(info.hProcess);
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Power actions
 // ---------------------------------------------------------------------------

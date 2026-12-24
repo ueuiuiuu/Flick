@@ -82,7 +82,12 @@ fn convert(text: &str) -> String {
 pub fn tr(source: &'static str) -> Cow<'static, str> {
     match language() {
         Language::Simplified => Cow::Borrowed(source),
-        Language::Traditional => Cow::Borrowed(i18n_data::exact(source).unwrap_or(source)),
+        Language::Traditional => match i18n_data::exact(source) {
+            Some(exact) => Cow::Borrowed(exact),
+            // Newer interface strings not yet in the exact table still go
+            // through the OpenCC character/phrase conversion.
+            None => Cow::Owned(convert(source)),
+        },
         Language::English => Cow::Borrowed(i18n_en::exact(source).unwrap_or(source)),
     }
 }

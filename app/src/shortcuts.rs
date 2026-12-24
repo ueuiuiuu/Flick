@@ -133,8 +133,8 @@ impl ActionId {
             ActionId::ToggleAlwaysOnTop => "窗口总在最前",
             ActionId::ToggleDense => "切换列表密度",
             ActionId::ToggleSidebar => "显示 / 隐藏侧栏",
-            ActionId::About => "关于任务管理器",
-            ActionId::Quit => "退出管理器",
+            ActionId::About => "关于 Flick",
+            ActionId::Quit => "退出 Flick",
         }
     }
 

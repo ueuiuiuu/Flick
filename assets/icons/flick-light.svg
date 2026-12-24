@@ -1,0 +1,107 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="1024"
+  height="1024"
+  viewBox="0 0 1024 1024"
+  fill="none"
+>
+  <title>Flick App Logo (Light)</title>
+  <desc>White-background variant of the ribbon “F” mark, adapted from the winc App Logo (Apache License 2.0).</desc>
+
+  <defs>
+    <!-- 底板：浅色 -->
+    <linearGradient
+      id="background"
+      x1="190" y1="52"
+      x2="805" y2="970"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e6e8ee"/>
+    </linearGradient>
+
+    <!-- 丝带正面（深色） -->
+    <linearGradient
+      id="ribbon"
+      x1="330" y1="240"
+      x2="560" y2="790"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#2e3038"/>
+      <stop offset="0.5" stop-color="#1b1c21"/>
+      <stop offset="1" stop-color="#0d0e11"/>
+    </linearGradient>
+
+    <!-- 上横末端折面（蓝色） -->
+    <linearGradient
+      id="rightFold"
+      x1="735" y1="245"
+      x2="595" y2="352"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#8fb0ff"/>
+      <stop offset="1" stop-color="#3a66f5"/>
+    </linearGradient>
+
+    <!-- 中横末端折面（冷灰） -->
+    <linearGradient
+      id="middleFold"
+      x1="545" y1="450"
+      x2="630" y2="552"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#7e8494"/>
+      <stop offset="1" stop-color="#454b59"/>
+    </linearGradient>
+
+    <path
+      id="fShape"
+      d="
+        M 360 240
+        L 690 240
+        A 40 40 0 0 1 730 280
+        L 730 310
+        A 40 40 0 0 1 690 350
+        L 435 350
+        L 435 445
+        L 595 445
+        A 38 38 0 0 1 633 483
+        L 633 512
+        A 38 38 0 0 1 595 550
+        L 435 550
+        L 435 744
+        A 40 40 0 0 1 395 784
+        L 360 784
+        A 40 40 0 0 1 320 744
+        L 320 280
+        A 40 40 0 0 1 360 240
+        Z
+      "
+    />
+
+    <clipPath id="fClip">
+      <use href="#fShape"/>
+    </clipPath>
+  </defs>
+
+  <!-- 四周透明 -->
+  <rect
+    x="52"
+    y="52"
+    width="920"
+    height="918"
+    rx="222"
+    fill="url(#background)"
+    stroke="#cfd3dc"
+    stroke-width="6"
+  />
+
+  <!-- 字母 F 丝带 -->
+  <use href="#fShape" fill="url(#ribbon)"/>
+
+  <!-- 横臂末端折面 -->
+  <g clip-path="url(#fClip)">
+    <path d="M 628 240 L 730 240 L 730 350 L 584 350 Z" fill="url(#rightFold)"/>
+    <path d="M 548 445 L 633 445 L 633 550 L 522 550 Z" fill="url(#middleFold)"/>
+  </g>
+</svg>

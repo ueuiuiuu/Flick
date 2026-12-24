@@ -1,0 +1,14 @@
+﻿Flick
+Copyright (c) 2026 Flick contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party attributions
+------------------------
+- App icon: the ribbon "F" icon (assets/icons/flick.svg, assets/icons/flick-light.svg
+  and the embedded 128x128 PNGs) is adapted from the "winc App Logo", which is
+  licensed under the Apache License, Version 2.0.
+- Traditional Chinese conversion data in app/src/i18n_data.rs is generated from
+  OpenCC (STCharacters.txt / STPhrases.txt), Copyright OpenCC contributors,
+  licensed under the Apache License, Version 2.0. The license text is in
+  third_party/OpenCC-LICENSE.txt.

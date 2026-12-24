@@ -10,9 +10,12 @@ mod shortcuts;
 use cpui::Options;
 
 fn main() -> Result<(), cpui::Error> {
-    let options = Options::new("任务管理器")
+    let mut options = Options::new("Flick")
         .size(1120, 720)
         .min_size(880, 560)
         .decorations(false);
+    if let Some(icon) = app::initial_window_icon() {
+        options = options.icon(icon);
+    }
     cpui::run(options, app::TaskManagerApp::new())
 }

@@ -32,6 +32,67 @@ const NET_CHART: u32 = 0x0891b2;
 const ICON_CACHE_LIMIT: usize = 512;
 const HISTORY_ICON_KEEP: usize = 128;
 
+const REPO_URL: &str = "https://github.com/ueuiuiuu/Flick";
+const LICENSE_URL: &str = "https://github.com/ueuiuiuu/Flick/blob/main/LICENSE";
+const WEBSITE_URL: &str = "https://ueuiuiuu.github.io/Flick/";
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum IconStyle {
+    #[default]
+    Black,
+    White,
+}
+
+impl IconStyle {
+    fn key(self) -> &'static str {
+        match self {
+            IconStyle::Black => "black",
+            IconStyle::White => "white",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            IconStyle::Black => "黑色",
+            IconStyle::White => "白色",
+        }
+    }
+
+    fn from_key(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("white") {
+            IconStyle::White
+        } else {
+            IconStyle::Black
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Appearance,
+    Shortcuts,
+    About,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 4] = [
+        SettingsTab::General,
+        SettingsTab::Appearance,
+        SettingsTab::Shortcuts,
+        SettingsTab::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::General => "常规",
+            SettingsTab::Appearance => "外观",
+            SettingsTab::Shortcuts => "快捷键",
+            SettingsTab::About => "关于",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PerfCard {
     Cpu,
@@ -270,6 +331,10 @@ pub struct TaskManagerApp {
     appearance: Appearance,
     appearance_applied: bool,
     language: Language,
+    icon_style: IconStyle,
+    icon_black: Option<Bitmap>,
+    icon_white: Option<Bitmap>,
+    settings_tab: SettingsTab,
     shortcuts: ShortcutBindings,
     recording_shortcut: Option<ActionId>,
     focus_search: bool,
@@ -337,6 +402,12 @@ impl TaskManagerApp {
             Ok("settings") => Page::Settings,
             _ => Page::Processes,
         };
+        let settings_tab = match std::env::var("TM_SETTINGS_TAB").as_deref() {
+            Ok("appearance") => SettingsTab::Appearance,
+            Ok("shortcuts") => SettingsTab::Shortcuts,
+            Ok("about") => SettingsTab::About,
+            _ => SettingsTab::General,
+        };
         let prefs = load_settings();
         crate::i18n::set_language(prefs.language);
         TaskManagerApp {
@@ -352,6 +423,10 @@ impl TaskManagerApp {
             appearance: prefs.appearance,
             appearance_applied: false,
             language: prefs.language,
+            icon_style: prefs.icon_style,
+            icon_black: None,
+            icon_white: None,
+            settings_tab,
             shortcuts: prefs.shortcuts,
             recording_shortcut: None,
             focus_search: false,
@@ -424,6 +499,26 @@ impl TaskManagerApp {
     fn request_refresh(&self) {
         if let Some(tx) = &self.commands {
             let _ = tx.send(SamplerCommand::Refresh);
+        }
+    }
+
+    /// Decoded Flick app icon for the selected black/white style. `Bitmap` is
+    /// reference counted, so cloning the handle is cheap and avoids holding a
+    /// borrow of `self` while drawing.
+    fn app_icon(&mut self) -> Option<Bitmap> {
+        match self.icon_style {
+            IconStyle::Black => {
+                if self.icon_black.is_none() {
+                    self.icon_black = icon_bitmap(IconStyle::Black);
+                }
+                self.icon_black.clone()
+            }
+            IconStyle::White => {
+                if self.icon_white.is_none() {
+                    self.icon_white = icon_bitmap(IconStyle::White);
+                }
+                self.icon_white.clone()
+            }
         }
     }
 
@@ -1093,7 +1188,7 @@ impl TaskManagerApp {
             // Apply the persisted appearance before the first frame is painted.
             ui.set_appearance(self.appearance);
             ui.set_locale(self.language.locale());
-            ui.set_title(tr("任务管理器"));
+            ui.set_title("Flick");
             self.appearance_applied = true;
         }
         let modal_open = ui.is_dialog_open("new-task")
@@ -1200,6 +1295,7 @@ impl TaskManagerApp {
     /// itself has no system decorations (see `main.rs`).
     fn title_bar(&mut self, ui: &mut Ui<'_>, data: &Snapshot) {
         let surface = ui.theme().surface;
+        let app_icon = self.app_icon();
         let (win_w, _) = ui.window_size();
         ui.row()
             .w_fill()
@@ -1237,8 +1333,10 @@ impl TaskManagerApp {
                     self.sidebar_collapsed = !self.sidebar_collapsed;
                 }
 
-                ui.icon(IconName::Layers);
-                ui.text(tr("任务管理器")).font_bold();
+                if let Some(icon) = app_icon.as_ref() {
+                    ui.image(icon).size(18.0, 18.0);
+                }
+                ui.text("Flick").font_bold();
                 ui.text("|").text_sm().muted();
                 ui.text(tr(self.page.title())).font_bold();
                 // At the minimum width the subtitle would crowd the actions.
@@ -1479,7 +1577,7 @@ impl TaskManagerApp {
                 }
             }
             Page::Settings => {
-                ui.text(tr("外观、语言与快捷键")).text_sm().muted();
+                ui.text(tr("常规、外观、快捷键与关于")).text_sm().muted();
             }
         }
     }
@@ -1568,7 +1666,7 @@ impl TaskManagerApp {
                         self.perform_action(ActionId::NewTask, ui);
                     }
                     ui.menu_separator();
-                    let item = ui.menu_item(tr("退出管理器"));
+                    let item = ui.menu_item(tr("退出 Flick"));
                     let item = match self.shortcuts.get(ActionId::Quit) {
                         Some(shortcut) => item.shortcut(shortcut),
                         None => item,
@@ -1623,7 +1721,7 @@ impl TaskManagerApp {
                     }
                 });
                 ui.submenu(tr("帮助")).children(|ui| {
-                    let item = ui.menu_item(tr("关于任务管理器"));
+                    let item = ui.menu_item(tr("关于 Flick"));
                     let item = match self.shortcuts.get(ActionId::About) {
                         Some(shortcut) => item.shortcut(shortcut),
                         None => item,
@@ -2542,6 +2640,7 @@ impl TaskManagerApp {
             refresh_ms: self.refresh_ms,
             appearance: self.appearance,
             language: self.language,
+            icon_style: self.icon_style,
             shortcuts: self.shortcuts,
             show_cpu: self.show_cpu,
             show_memory: self.show_memory,
@@ -2554,169 +2653,295 @@ impl TaskManagerApp {
 
     fn settings_page(&mut self, ui: &mut Ui<'_>) {
         let surface = ui.theme().surface;
-        ui.scroll()
+        ui.row().w_fill().h_fill().gap(12.0).children(|ui| {
+            // 左侧目录
+            ui.column()
+                .w(176.0)
+                .h_fill()
+                .p(8.0)
+                .gap(4.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    for tab in SettingsTab::ALL {
+                        let active = self.settings_tab == tab;
+                        let button = ui.button(tr(tab.label())).w_fill();
+                        let button = if active { button.outline() } else { button.ghost() };
+                        if button.clicked() {
+                            self.settings_tab = tab;
+                            ui.request_repaint();
+                        }
+                    }
+                });
+            // 右侧内容
+            ui.column().w_fill().h_fill().children(|ui| match self.settings_tab {
+                SettingsTab::General => self.settings_general(ui),
+                SettingsTab::Appearance => self.settings_appearance(ui),
+                SettingsTab::Shortcuts => self.settings_shortcuts(ui),
+                SettingsTab::About => self.settings_about(ui),
+            });
+        });
+    }
+
+    fn settings_general(&mut self, ui: &mut Ui<'_>) {
+        let surface = ui.theme().surface;
+        ui.scroll().w_fill().h_fill().gap(12.0).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16.0)
+                .gap(14.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("语言")).font_bold();
+                            ui.text(tr("切换界面文字与内置控件语言，立即生效并跨会话保存"))
+                                .text_sm()
+                                .muted();
+                        });
+                        ui.spacer();
+                        let languages = [
+                            (Language::Simplified, "简体中文"),
+                            (Language::Traditional, "繁體中文"),
+                            (Language::English, "English"),
+                        ];
+                        if ui.select(&mut self.language, &languages).changed() {
+                            crate::i18n::set_language(self.language);
+                            ui.set_locale(self.language.locale());
+                            ui.set_title("Flick");
+                            save_settings(self.prefs());
+                            ui.request_repaint();
+                        }
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("刷新频率")).font_bold();
+                            ui.text(tr("控制进程与性能数据的采样间隔，修改后立即生效"))
+                                .text_sm()
+                                .muted();
+                        });
+                        ui.spacer();
+                        let options = [
+                            (500u64, tr("0.5 秒")),
+                            (1000, tr("1 秒")),
+                            (2000, tr("2 秒")),
+                            (5000, tr("5 秒")),
+                            (10000, tr("10 秒")),
+                        ];
+                        let changed = ui.select(&mut self.refresh_ms, &options).changed();
+                        if changed {
+                            if let Some(tx) = &self.commands {
+                                let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                            }
+                            save_settings(self.prefs());
+                        }
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("退出前确认")).font_bold();
+                            ui.text(tr(
+                                "点击右上角关闭或选择“退出 Flick”时先弹出确认框；默认关闭",
+                            ))
+                            .text_sm()
+                            .muted();
+                        });
+                        ui.spacer();
+                        if ui.checkbox(&mut self.confirm_exit, tr("开启")).changed() {
+                            save_settings(self.prefs());
+                        }
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("恢复默认设置")).font_bold();
+                            ui.text(tr(
+                                "刷新频率、外观、图标、语言、快捷键、性能页显示内容与退出确认都恢复为初始值",
+                            ))
+                            .text_sm()
+                            .muted();
+                        });
+                        ui.spacer();
+                        if ui.button(tr("恢复默认")).clicked() {
+                            self.refresh_ms = 1000;
+                            self.appearance = Appearance::System;
+                            self.language = Language::Simplified;
+                            self.icon_style = IconStyle::Black;
+                            self.shortcuts.reset_all();
+                            self.recording_shortcut = None;
+                            crate::i18n::set_language(self.language);
+                            self.show_cpu = true;
+                            self.show_memory = true;
+                            self.show_disk = true;
+                            self.show_gpu = true;
+                            self.show_net = true;
+                            self.confirm_exit = false;
+                            if let Some(tx) = &self.commands {
+                                let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
+                            }
+                            ui.set_appearance(self.appearance);
+                            ui.set_locale(self.language.locale());
+                            ui.set_title("Flick");
+                            save_settings(self.prefs());
+                            self.notice = Some(("已恢复默认设置".to_string(), true));
+                            ui.request_repaint();
+                        }
+                    });
+                });
+        });
+    }
+
+    fn settings_appearance(&mut self, ui: &mut Ui<'_>) {
+        let surface = ui.theme().surface;
+        let icon = self.app_icon();
+        ui.scroll().w_fill().h_fill().gap(12.0).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16.0)
+                .gap(14.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("外观")).font_bold();
+                            ui.text(tr("浅色 / 深色立即生效；跟随系统会随 Windows 主题变化"))
+                                .text_sm()
+                                .muted();
+                        });
+                        ui.spacer();
+                        let looks = [
+                            (Appearance::System, tr("跟随系统")),
+                            (Appearance::Light, tr("浅色")),
+                            (Appearance::Dark, tr("深色")),
+                        ];
+                        let changed = ui.select(&mut self.appearance, &looks).changed();
+                        if changed {
+                            ui.set_appearance(self.appearance);
+                            save_settings(self.prefs());
+                        }
+                    });
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("应用图标")).font_bold();
+                            ui.text(tr(
+                                "选择标题栏、关于页与窗口图标使用的样式（窗口图标重启后生效）",
+                            ))
+                            .text_sm()
+                            .muted();
+                        });
+                        ui.spacer();
+                        if let Some(icon) = icon.as_ref() {
+                            ui.image(icon).size(26.0, 26.0);
+                        }
+                        let styles = [
+                            (IconStyle::Black, tr(IconStyle::Black.label())),
+                            (IconStyle::White, tr(IconStyle::White.label())),
+                        ];
+                        if ui.select(&mut self.icon_style, &styles).changed() {
+                            save_settings(self.prefs());
+                            ui.request_repaint();
+                        }
+                    });
+                });
+        });
+    }
+
+    fn settings_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        let surface = ui.theme().surface;
+        ui.scroll().w_fill().h_fill().gap(12.0).children(|ui| {
+            ui.column()
+                .w_fill()
+                .p(16.0)
+                .gap(8.0)
+                .bg(surface)
+                .bordered()
+                .rounded(10.0)
+                .children(|ui| {
+                    ui.row().w_fill().items_center().children(|ui| {
+                        ui.column().gap(1.0).children(|ui| {
+                            ui.text(tr("快捷键")).font_bold();
+                            ui.text(tr(
+                                "点击当前快捷键后直接按新组合；Esc 取消，Delete 或 Backspace 清除",
+                            ))
+                            .text_sm()
+                            .muted();
+                        });
+                        ui.spacer();
+                        if ui.button(tr("恢复默认快捷键")).ghost().small().clicked() {
+                            self.shortcuts.reset_all();
+                            self.recording_shortcut = None;
+                            save_settings(self.prefs());
+                            self.notice = Some(("已恢复默认快捷键".to_string(), true));
+                        }
+                    });
+                    ui.text(tr("页面切换")).text_sm().font_bold();
+                    for action in ActionId::PAGES {
+                        self.shortcut_row(ui, action);
+                    }
+                    ui.text(tr("常用操作")).text_sm().font_bold();
+                    for action in ActionId::COMMANDS {
+                        self.shortcut_row(ui, action);
+                    }
+                });
+        });
+    }
+
+    fn settings_about(&mut self, ui: &mut Ui<'_>) {
+        let surface = ui.theme().surface;
+        let icon = self.app_icon();
+        ui.column()
             .w_fill()
             .h_fill()
-            .gap(12.0)
+            .items_center()
+            .gap(14.0)
             .children(|ui| {
+                ui.spacer();
+                ui.column().items_center().gap(4.0).children(|ui| {
+                    if let Some(icon) = icon.as_ref() {
+                        ui.image(icon).size(104.0, 104.0);
+                    }
+                    ui.text("Flick").font_bold().text_size(28.0);
+                    ui.text(tr("轻量 Windows 任务管理器")).text_sm().muted();
+                    ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION")))
+                        .text_sm()
+                        .muted();
+                });
                 ui.column()
-                    .w_fill()
-                    .p(16.0)
-                    .gap(14.0)
+                    .w(460.0)
+                    .p(14.0)
+                    .gap(10.0)
                     .bg(surface)
                     .bordered()
                     .rounded(10.0)
                     .children(|ui| {
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("语言")).font_bold();
-                                ui.text(tr("切换界面文字与内置控件语言，立即生效并跨会话保存"))
-                                    .text_sm()
-                                    .muted();
-                            });
-                            ui.spacer();
-                            let languages = [
-                                (Language::Simplified, "简体中文"),
-                                (Language::Traditional, "繁體中文"),
-                                (Language::English, "English"),
-                            ];
-                            if ui.select(&mut self.language, &languages).changed() {
-                                crate::i18n::set_language(self.language);
-                                ui.set_locale(self.language.locale());
-                                ui.set_title(tr("任务管理器"));
-                                save_settings(self.prefs());
-                                ui.request_repaint();
-                            }
-                        });
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("刷新频率")).font_bold();
-                                ui.text(tr("控制进程与性能数据的采样间隔，修改后立即生效"))
-                                    .text_sm()
-                                    .muted();
-                            });
-                            ui.spacer();
-                            let options = [
-                                (500u64, tr("0.5 秒")),
-                                (1000, tr("1 秒")),
-                                (2000, tr("2 秒")),
-                                (5000, tr("5 秒")),
-                                (10000, tr("10 秒")),
-                            ];
-                            let changed = ui.select(&mut self.refresh_ms, &options).changed();
-                            if changed {
-                                if let Some(tx) = &self.commands {
-                                    let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
-                                }
-                                save_settings(self.prefs());
-                            }
-                        });
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("外观")).font_bold();
-                                ui.text(tr("浅色 / 深色立即生效；跟随系统会随 Windows 主题变化"))
-                                    .text_sm()
-                                    .muted();
-                            });
-                            ui.spacer();
-                            let looks = [
-                                (Appearance::System, tr("跟随系统")),
-                                (Appearance::Light, tr("浅色")),
-                                (Appearance::Dark, tr("深色")),
-                            ];
-                            let changed = ui.select(&mut self.appearance, &looks).changed();
-                            if changed {
-                                ui.set_appearance(self.appearance);
-                                save_settings(self.prefs());
-                            }
-                        });
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("退出前确认")).font_bold();
-                                ui.text(tr(
-                                    "点击右上角关闭或选择“退出管理器”时先弹出确认框；默认关闭",
-                                ))
-                                .text_sm()
-                                .muted();
-                            });
-                            ui.spacer();
-                            if ui.checkbox(&mut self.confirm_exit, tr("开启")).changed() {
-                                save_settings(self.prefs());
-                            }
-                        });
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("恢复默认设置")).font_bold();
-                                ui.text(tr(
-                                    "刷新频率、外观、语言、快捷键、性能页显示内容与退出确认都恢复为初始值",
-                                ))
-                                .text_sm()
-                                .muted();
-                            });
-                            ui.spacer();
-                            if ui.button(tr("恢复默认")).clicked() {
-                                self.refresh_ms = 1000;
-                                self.appearance = Appearance::System;
-                                self.language = Language::Simplified;
-                                self.shortcuts.reset_all();
-                                self.recording_shortcut = None;
-                                crate::i18n::set_language(self.language);
-                                self.show_cpu = true;
-                                self.show_memory = true;
-                                self.show_disk = true;
-                                self.show_gpu = true;
-                                self.show_net = true;
-                                self.confirm_exit = false;
-                                if let Some(tx) = &self.commands {
-                                    let _ = tx.send(SamplerCommand::SetInterval(self.refresh_ms));
-                                }
-                                ui.set_appearance(self.appearance);
-                                ui.set_locale(self.language.locale());
-                                ui.set_title(tr("任务管理器"));
-                                save_settings(self.prefs());
-                                self.notice =
-                                    Some(("已恢复默认设置".to_string(), true));
-                                ui.request_repaint();
-                            }
-                        });
+                        let source = tr("开源地址");
+                        self.about_link_row(ui, &source, REPO_URL, REPO_URL);
+                        let license = tr("开源协议");
+                        self.about_link_row(ui, &license, "Apache License 2.0", LICENSE_URL);
+                        let website = tr("官网");
+                        self.about_link_row(ui, &website, WEBSITE_URL, WEBSITE_URL);
                     });
-
-                ui.column()
-                    .w_fill()
-                    .p(16.0)
-                    .gap(8.0)
-                    .bg(surface)
-                    .bordered()
-                    .rounded(10.0)
-                    .children(|ui| {
-                        ui.row().w_fill().items_center().children(|ui| {
-                            ui.column().gap(1.0).children(|ui| {
-                                ui.text(tr("快捷键")).font_bold();
-                                ui.text(tr(
-                                    "点击当前快捷键后直接按新组合；Esc 取消，Delete 或 Backspace 清除",
-                                ))
-                                .text_sm()
-                                .muted();
-                            });
-                            ui.spacer();
-                            if ui.button(tr("恢复默认快捷键")).ghost().small().clicked() {
-                                self.shortcuts.reset_all();
-                                self.recording_shortcut = None;
-                                save_settings(self.prefs());
-                                self.notice =
-                                    Some(("已恢复默认快捷键".to_string(), true));
-                            }
-                        });
-                        ui.text(tr("页面切换")).text_sm().font_bold();
-                        for action in ActionId::PAGES {
-                            self.shortcut_row(ui, action);
-                        }
-                        ui.text(tr("常用操作")).text_sm().font_bold();
-                        for action in ActionId::COMMANDS {
-                            self.shortcut_row(ui, action);
-                        }
-                    });
+                ui.text(tr("图标基于 winc App Logo 修改，遵循 Apache-2.0 许可"))
+                    .text_sm()
+                    .muted();
+                ui.spacer();
+                ui.spacer();
             });
+    }
+
+    fn about_link_row(&mut self, ui: &mut Ui<'_>, label: &str, value: &str, url: &str) {
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text(label).text_sm().muted();
+            ui.spacer();
+            if ui.button(value).ghost().small().clicked() {
+                if let Err(e) = sys::ops::open_url(url) {
+                    self.notice = Some((e, false));
+                }
+            }
+        });
     }
 
     fn shortcut_row(&mut self, ui: &mut Ui<'_>, action: ActionId) {
@@ -3287,8 +3512,8 @@ impl TaskManagerApp {
                     )
                 }
                 ConfirmAction::Quit => (
-                    "退出管理器".to_string(),
-                    "确定要退出任务管理器吗？".to_string(),
+                    "退出 Flick".to_string(),
+                    "确定要退出 Flick 吗？".to_string(),
                     "退出",
                 ),
                 ConfirmAction::Shutdown => (
@@ -3321,13 +3546,18 @@ impl TaskManagerApp {
         }
 
         ui.dialog("about")
-            .title(tr("关于任务管理器"))
+            .title(tr("关于 Flick"))
             .children(|ui| {
-                ui.text(tr("任务管理器 · 原型实现")).font_bold();
+                ui.text("Flick").font_bold().text_size(20.0);
+                ui.text(tr("轻量 Windows 任务管理器"))
+                    .text_sm()
+                    .muted();
                 ui.text(tr("Rust + CPUI · CPU 渲染 · 无 GPU 依赖"))
                     .text_sm()
                     .muted();
-                ui.text("v0.1.0").text_sm().muted();
+                ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION")))
+                    .text_sm()
+                    .muted();
                 ui.text(tr(
                     "进程、性能、用户、详细信息、服务与应用历史来自本机实时采集；",
                 ))
@@ -3468,6 +3698,20 @@ fn refresh_text(ms: u64) -> &'static str {
     }
 }
 
+/// Decode one of the embedded 128×128 Flick app icons on demand.
+fn icon_bitmap(style: IconStyle) -> Option<Bitmap> {
+    let bytes: &[u8] = match style {
+        IconStyle::Black => include_bytes!("assets/icon_black_128.png").as_slice(),
+        IconStyle::White => include_bytes!("assets/icon_white_128.png").as_slice(),
+    };
+    Bitmap::from_png(bytes).ok()
+}
+
+/// Window/taskbar icon for the persisted icon style, applied before the app starts.
+pub fn initial_window_icon() -> Option<Bitmap> {
+    icon_bitmap(load_settings().icon_style)
+}
+
 // ---------------------------------------------------------------------------
 // Persisted settings: refresh interval, appearance and performance sections
 // Stored as a tiny key=value file under %APPDATA%\FlickTaskManager.
@@ -3480,6 +3724,7 @@ struct Prefs {
     refresh_ms: u64,
     appearance: Appearance,
     language: Language,
+    icon_style: IconStyle,
     shortcuts: ShortcutBindings,
     show_cpu: bool,
     show_memory: bool,
@@ -3495,6 +3740,7 @@ impl Default for Prefs {
             refresh_ms: 1000,
             appearance: Appearance::System,
             language: Language::Simplified,
+            icon_style: IconStyle::Black,
             shortcuts: ShortcutBindings::default(),
             show_cpu: true,
             show_memory: true,
@@ -3558,6 +3804,7 @@ fn load_settings() -> Prefs {
                     _ => Language::Simplified,
                 };
             }
+            "icon" => prefs.icon_style = IconStyle::from_key(value),
             "perf_cpu" => prefs.show_cpu = value != "0",
             "perf_memory" => prefs.show_memory = value != "0",
             "perf_disk" => prefs.show_disk = value != "0",
@@ -3585,10 +3832,11 @@ fn save_settings(prefs: Prefs) {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut body = format!(
-        "refresh_ms={}\nappearance={}\nlanguage={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
+        "refresh_ms={}\nappearance={}\nlanguage={}\nicon={}\nperf_cpu={}\nperf_memory={}\nperf_disk={}\nperf_gpu={}\nperf_net={}\nconfirm_exit={}\n",
         prefs.refresh_ms,
         appearance_key(prefs.appearance),
         prefs.language.key(),
+        prefs.icon_style.key(),
         prefs.show_cpu as u8,
         prefs.show_memory as u8,
         prefs.show_disk as u8,

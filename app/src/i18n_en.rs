@@ -289,6 +289,34 @@ pub(crate) fn exact(input: &str) -> Option<&'static str> {
         "例如：notepad.exe 或 C:\\Windows\\System32\\cmd.exe" => {
             "For example: notepad.exe or C:\\Windows\\System32\\cmd.exe"
         }
+
+        // --- Flick branding, split settings and about ---------------------
+        "常规" => "General",
+        "关于" => "About",
+        "关于 Flick" => "About Flick",
+        "退出 Flick" => "Exit Flick",
+        "确定要退出 Flick 吗？" => "Exit Flick?",
+        "点击右上角关闭或选择“退出 Flick”时先弹出确认框；默认关闭" => {
+            "Ask for confirmation when closing the window or choosing Exit Flick; off by default"
+        }
+        "刷新频率、外观、图标、语言、快捷键、性能页显示内容与退出确认都恢复为初始值" => {
+            "Reset refresh rate, appearance, icon, language, shortcuts, performance sections and exit confirmation to their defaults"
+        }
+        "常规、外观、快捷键与关于" => "General, appearance, shortcuts and about",
+        "轻量 Windows 任务管理器" => "Lightweight Windows Task Manager",
+        "应用图标" => "Application icon",
+        "选择标题栏、关于页与窗口图标使用的样式（窗口图标重启后生效）" => {
+            "Icon style for the title bar, About page and window icon (window icon applies after restart)"
+        }
+        "黑色" => "Black",
+        "白色" => "White",
+        "开源地址" => "Source code",
+        "开源协议" => "License",
+        "官网" => "Website",
+        "图标基于 winc App Logo 修改，遵循 Apache-2.0 许可" => {
+            "Icon adapted from the winc App Logo under the Apache License 2.0"
+        }
+        "无法打开链接：地址为空" => "Could not open link: the address is empty",
         _ => return None,
     })
 }
@@ -368,6 +396,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("调整特权失败：{}", "Failed to adjust privileges: {0}"),
     ("关机失败：{}", "Shut down failed: {0}"),
     ("注销失败：{}", "Sign out failed: {0}"),
+    ("无法打开链接：{}", "Could not open link: {0}"),
 ];
 
 /// Translates a rendered message: exact match first, then templates.
