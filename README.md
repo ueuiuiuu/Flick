@@ -9,9 +9,24 @@ Flick 是一个低内存占用的 Windows 任务管理器，界面基于 CPUI �
 | `cpui/` | 基于 CPUI 的本项目组件：侧栏（含设置入口）、统计卡片、CPU 曲线 |
 | `metrics/` | Windows 采集与系统操作：进程、CPU、内存、磁盘、GPU、用户、服务、启动项、进程图标，以及结束/切换/新任务/关机 |
 | `app/` | Flick 程序：页面、状态、采样线程、菜单、对话框、设置、三语 i18n、快捷键，以及内嵌的黑白应用图标 PNG（`app/src/assets/`） |
-| `assets/icons/` | 图标源文件：`flick.svg`（黑底白 F）与 `flick-light.svg`（白底深 F），由 winc App Logo 改造为字母 F，Apache-2.0 |
+| `app/assets/flick.ico`、`app/build.rs` | Windows 可执行文件图标（多尺寸 ICO）与版本信息，构建时通过 `rc.exe` 嵌入 `Flick.exe` |
+| `assets/icons/` | 图标源文件：`flick.svg`（黑底白 F）、`flick-light.svg`（白底深 F）、`flick.ico`，由 winc App Logo 改造为字母 F，Apache-2.0 |
+| `website/` | Flick 官网源码（Vue 3 + Vite），`base: '/Flick/'`，`npm run build` 输出到 `docs/` |
+| `docs/` | 官网构建产物，GitHub Pages 从这里发布 |
 | `prototype/task-manager.html` | 交互原型（单文件 HTML） |
 | `LICENSE` / `NOTICE` | Apache License 2.0 全文与第三方归属声明 |
+
+## 官网
+
+官网地址：<https://ueuiuiuu.github.io/Flick/>（GitHub Pages，`main` 分支 `/docs` 目录）。
+
+修改官网源码后重新构建：
+
+```powershell
+cd website
+npm ci
+npm run build   # 输出到仓库根目录 docs/，随后提交并推送即可更新官网
+```
 
 ## 运行
 
