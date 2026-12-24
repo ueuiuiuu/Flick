@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0a0a0a" id="theme-color">
+  <title>Flick — 轻量 Windows 任务管理器</title>
+  <meta name="description" content="Flick 是一个用 Rust + CPUI 编写的轻量 Windows 任务管理器：CPU 渲染、无 GPU 依赖，实时查看进程、性能、服务、启动项与用户。">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="Flick — 轻量 Windows 任务管理器">
+  <meta property="og:description" content="Flick 是一个用 Rust + CPUI 编写的轻量 Windows 任务管理器：CPU 渲染、无 GPU 依赖，实时查看进程、性能、服务、启动项与用户。">
+  <meta property="og:image" content="/Flick/assets/images/og-cover.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Flick 轻量 Windows 任务管理器封面">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Flick — 轻量 Windows 任务管理器">
+  <meta name="twitter:description" content="Flick 是一个用 Rust + CPUI 编写的轻量 Windows 任务管理器：CPU 渲染、无 GPU 依赖，实时查看进程、性能、服务、启动项与用户。">
+  <meta name="twitter:image" content="/Flick/assets/images/og-cover.png">
+  <meta name="twitter:image:alt" content="Flick 轻量 Windows 任务管理器封面">
+  <link rel="icon" href="/Flick/assets/images/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/Flick/assets/fonts/space-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/Flick/assets/fonts/noto-sans-sc/noto-sans-sc.css">
+  <link rel="stylesheet" href="/Flick/assets/css/style.css">
+
+  <!-- 在首次绘制前恢复主题，避免闪白。 -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var theme = 'dark';
+      try {
+        var saved = localStorage.getItem('flick-theme');
+        if (saved === 'light' || saved === 'dark') {
+          theme = saved;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+          theme = 'light';
+        }
+      } catch (error) {}
+      root.dataset.theme = theme;
+      root.classList.add('js');
+    })();
+  </script>
+  <script type="module" crossorigin src="/Flick/assets/index-DCtY5F16.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+</body>
+</html>
