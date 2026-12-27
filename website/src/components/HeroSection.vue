@@ -47,9 +47,9 @@
 
         <img
           class="hero-shot"
-          src="/assets/images/pic.png"
-          width="974"
-          height="620"
+          src="/assets/images/pid.png"
+          width="1346"
+          height="849"
           alt="Flick 任务管理器进程页面截图"
           data-slot="hero-screenshot"
         >

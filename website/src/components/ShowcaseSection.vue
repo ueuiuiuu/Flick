@@ -52,7 +52,7 @@ function onTabKeydown(event, index) {
           看一眼，<br>就知道它有多轻。
         </h2>
         <p class="section-lede" data-reveal v-reveal style="--reveal-delay: 100ms">
-          这是 Flick 进程页面的实际截图；下面两张卡片介绍性能曲线与设置页。界面以黑白灰为主色，自动适配深色 / 浅色主题。
+          三张截图分别展示 Flick 的进程页、性能页与快捷键设置页。界面以黑白灰为主色，自动适配深色 / 浅色主题。
         </p>
       </div>
 
@@ -107,10 +107,10 @@ function onTabKeydown(event, index) {
               >
                 <img
                   class="gallery__shot"
-                  src="/assets/images/pic.png"
-                  width="974"
-                  height="620"
-                  alt="Flick 任务管理器进程页面截图"
+                  src="/assets/images/pid.png"
+                  width="1346"
+                  height="849"
+                  alt="Flick 进程页面截图"
                 >
               </div>
 
@@ -124,21 +124,13 @@ function onTabKeydown(event, index) {
                 data-slot="screenshot-02"
                 :hidden="active !== 1"
               >
-                <div class="screen-placeholder screen-placeholder--two">
-                  <div class="screen-placeholder__grid" aria-hidden="true"></div>
-                  <span class="screen-placeholder__index mono" aria-hidden="true">02</span>
-                  <div class="screen-placeholder__window" aria-hidden="true">
-                    <span class="sw-bar"><i></i><i></i><i></i></span>
-                    <span class="sw-body"><i class="sw-side"></i><span class="sw-content"><b></b><b></b><b></b><em></em></span></span>
-                  </div>
-                  <span class="screen-placeholder__ring" aria-hidden="true"></span>
-                  <span class="screen-placeholder__pill mono" aria-hidden="true">PERFORMANCE / 02</span>
-                  <div class="screen-placeholder__caption">
-                    <span class="mono">PERFORMANCE / 02</span>
-                    <strong>性能曲线，一眼掌握</strong>
-                  </div>
-                  <span class="screen-placeholder__alt mono" aria-hidden="true">60 S HISTORY · 16:10</span>
-                </div>
+                <img
+                  class="gallery__shot"
+                  src="/assets/images/pic.png"
+                  width="974"
+                  height="620"
+                  alt="Flick 性能页面截图"
+                >
               </div>
 
               <!-- 画面 03 -->
@@ -151,18 +143,13 @@ function onTabKeydown(event, index) {
                 data-slot="screenshot-03"
                 :hidden="active !== 2"
               >
-                <div class="screen-placeholder screen-placeholder--three">
-                  <div class="screen-placeholder__grid" aria-hidden="true"></div>
-                  <span class="screen-placeholder__index mono" aria-hidden="true">03</span>
-                  <div class="screen-placeholder__arches" aria-hidden="true"><i></i><i></i><i></i></div>
-                  <svg class="screen-placeholder__star screen-placeholder__star--small" aria-hidden="true"><use href="#icon-spark"></use></svg>
-                  <span class="screen-placeholder__pill mono" aria-hidden="true">SETTINGS / 03</span>
-                  <div class="screen-placeholder__caption">
-                    <span class="mono">SETTINGS / 03</span>
-                    <strong>分栏设置、快捷键与三语界面</strong>
-                  </div>
-                  <span class="screen-placeholder__alt mono" aria-hidden="true">SETTINGS · SHORTCUTS</span>
-                </div>
+                <img
+                  class="gallery__shot"
+                  src="/assets/images/setting.png"
+                  width="1376"
+                  height="842"
+                  alt="Flick 设置页面（快捷键）截图"
+                >
               </div>
             </div>
           </div>
