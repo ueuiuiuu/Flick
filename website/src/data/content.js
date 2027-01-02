@@ -59,7 +59,7 @@ export const faqItems = [
   {
     num: '02',
     q: '如何开始使用？',
-    a: '要求 Windows 10/11 x64。到 GitHub Releases 下载 Flick.exe 直接运行；也可以克隆仓库后执行 cargo build --release -p flick-task-manager。需要管理系统进程时，以管理员身份运行可以操作更多对象。',
+    a: '要求 Windows 10/11 x64。到 GitHub Releases 下载 Flick.exe 直接运行；也可以克隆仓库后执行 cargo build --release -p flick-task-manager。需要管理系统进程时，以管理员身份运行可以操作更多对象。不想安装的话，可直接打开「在线原型」在浏览器里体验最新界面。',
     open: false
   },
   {
@@ -97,6 +97,13 @@ export const startLinks = [
     desc: 'README 中的使用说明、快捷键与构建步骤',
     icon: 'book',
     href: README_URL
+  },
+  {
+    num: '04',
+    title: '在线原型',
+    desc: '无需安装，在浏览器里体验最新 Flick 界面',
+    icon: 'image',
+    href: '/Flick/prototype/task-manager.html'
   }
 ]
 
@@ -116,6 +123,7 @@ export const footerColumns = [
       { label: '源码仓库', href: REPO_URL },
       { label: '发行版本', href: RELEASES_URL },
       { label: '使用文档', href: README_URL },
+      { label: '在线原型', href: '/Flick/prototype/task-manager.html' },
       { label: 'Apache-2.0 许可', href: LICENSE_URL }
     ]
   },

@@ -5,12 +5,13 @@ import { startLinks } from '../data/content.js'
 const slotMap = {
   github: 'link-repository',
   download: 'link-download',
-  book: 'link-docs'
+  book: 'link-docs',
+  image: 'link-prototype'
 }
 </script>
 
 <template>
-  <!-- 05 / 开始使用。三个入口均指向 Flick 的真实页面。 -->
+  <!-- 05 / 开始使用。入口分别指向源码仓库、Release、README 与在线原型。 -->
   <section class="start" id="start" aria-labelledby="start-title">
     <div class="container">
       <div class="start__panel" data-reveal v-reveal>
@@ -22,7 +23,7 @@ const slotMap = {
         <div class="start__copy">
           <span class="start__kicker mono">05 / 开始使用</span>
           <h2 id="start-title">现在，<br>把 Flick 跑起来。</h2>
-          <p>在 GitHub 查看源码、下载最新 release，或先读一读 README 里的使用说明与构建步骤。</p>
+          <p>在 GitHub 查看源码、下载最新 release、阅读 README，或直接打开在线原型在浏览器里体验最新界面与交互。</p>
         </div>
 
         <div class="start__links">

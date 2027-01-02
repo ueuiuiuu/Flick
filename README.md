@@ -13,12 +13,14 @@ Flick 是一个低内存占用的 Windows 任务管理器，界面基于 CPUI �
 | `assets/icons/` | 图标源文件：`flick.svg`（黑底白 F）、`flick-light.svg`（白底深 F）、`flick.ico`，由 winc App Logo 改造为字母 F，Apache-2.0 |
 | `website/` | Flick 官网源码（Vue 3 + Vite），`base: '/Flick/'`，`npm run build` 输出到 `docs/` |
 | `docs/` | 官网构建产物，GitHub Pages 从这里发布 |
-| `prototype/task-manager.html` | 交互原型（单文件 HTML） |
+| `prototype/task-manager.html` | 交互原型（单文件 HTML、无外部依赖）：已同步 Flick 图标、暂停采样、五类资源性能页、分栏设置、快捷键录制、三语切换与黑白图标 |
 | `LICENSE` / `NOTICE` | Apache License 2.0 全文与第三方归属声明 |
 
 ## 官网
 
 官网地址：<https://ueuiuiuu.github.io/Flick/>（GitHub Pages，`main` 分支 `/docs` 目录）。
+
+在线原型：<https://ueuiuiuu.github.io/Flick/prototype/task-manager.html>（由 `prototype/task-manager.html` 复制到 `website/public/prototype/` 随官网发布）。原型支持用 `?page=perf`、`?page=settings&tab=shortcuts`、`?lang=en_us` 等查询参数直接打开指定页面/设置分类/语言。
 
 修改官网源码后重新构建：
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>任务管理器 · 原型</title>
+<title>Flick 任务管理器 · 交互原型</title>
 <style>
 /* ============ 设计令牌 ============ */
 :root{
@@ -33,6 +33,9 @@
   --grid: #e9edf3;
   --chart-cpu: #2f6fed;
   --chart-mem: #7c5cff;
+  --chart-disk: #2eaa6b;
+  --chart-gpu: #e0862f;
+  --chart-net: #0891b2;
   --scroll: #c9cfd9;
   --shadow: 0 24px 70px rgba(19, 32, 60, .22), 0 2px 8px rgba(19, 32, 60, .08);
   --dropdown-shadow: 0 10px 30px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08);
@@ -1035,19 +1038,218 @@ button{ color: inherit; }
 @media (prefers-reduced-motion: reduce){
   *, *::before, *::after{ animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
+
+/* ============================================================
+   Flick 2026 更新：品牌标记、暂停按钮、性能分栏、设置分栏
+   ============================================================ */
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --chart-disk: #4cc38a;
+    --chart-gpu: #f0a35a;
+    --chart-net: #3ec4dc;
+  }
+}
+:root[data-theme="dark"]{
+  --chart-disk: #4cc38a;
+  --chart-gpu: #f0a35a;
+  --chart-net: #3ec4dc;
+}
+/* Flick 的 F 丝带图标替代原来的蓝紫渐变标记 */
+.app-mark{
+  width: 22px; height: 22px;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  overflow: hidden;
+  color: inherit;
+}
+.app-mark svg{ width: 100%; height: 100%; display: block; }
+
+/* 带文字的暂停/继续按钮，与“运行新任务”保持一致 */
+.icon-btn.pause-btn{
+  width: auto; padding: 0 10px; gap: 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.icon-btn.pause-btn .ic svg{ width: 12px; height: 12px; }
+
+/* ---------------- 性能页：左侧资源列表 + 右侧可滚动卡片 ---------------- */
+.perf-layout{ flex: 1; min-height: 0; display: flex; gap: 12px; }
+.perf-side{ flex: none; width: 214px; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.perf-side-head{
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; padding: 0 2px; min-height: 22px;
+}
+.perf-side-head .title{ font-size: 12px; font-weight: 600; color: var(--text); }
+.perf-side-actions{ display: flex; align-items: center; gap: 2px; }
+.mini-link{
+  border: 0; background: transparent; color: var(--accent);
+  font-size: 11.5px; padding: 2px 4px; border-radius: 5px; cursor: pointer;
+}
+.mini-link:hover:not(:disabled){ background: var(--hover); }
+.mini-link:disabled{ color: var(--muted); opacity: .5; cursor: default; }
+.perf-tiles{ flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.perf-tile{
+  flex: none; position: relative; display: grid;
+  grid-template-columns: 24px minmax(0,1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center; column-gap: 8px;
+  width: 100%; padding: 9px 10px 8px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text); text-align: left;
+  cursor: pointer; overflow: hidden;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.perf-tile:hover{ border-color: var(--border-strong); }
+.perf-tile[aria-pressed="true"]{ border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.perf-tile .pt-ico{ grid-row: 1; width: 18px; height: 18px; display: grid; place-items: center; color: var(--text-2); }
+.perf-tile .pt-ico svg{ width: 16px; height: 16px; }
+.perf-tile .pt-title{ font-size: 12.5px; font-weight: 600; }
+.perf-tile .pt-val{ font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.perf-tile .pt-sub{ grid-column: 2 / -1; font-size: 10.5px; color: var(--muted); margin-top: -3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.perf-tile canvas{ grid-column: 1 / -1; width: 100%; height: 28px; display: block; margin-top: 4px; pointer-events: none; }
+.perf-right{ flex: 1; min-width: 0; min-height: 0; display: flex; }
+.perf-cards{
+  flex: 1; min-width: 0; min-height: 0; overflow: auto;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content; align-items: start;
+  gap: 12px; align-content: start;
+}
+.perf-card{ min-height: 0; }
+.perf-card[hidden]{ display: none !important; }
+.perf-card .chart-box{ flex: none; height: 104px; min-height: 104px; }
+.perf-empty{
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  text-align: center; color: var(--muted); font-size: 13px; padding: 20px;
+}
+
+/* ---------------- 设置页：左侧目录 + 右侧内容 ---------------- */
+.settings-split{ flex: 1; min-height: 0; display: flex; gap: 12px; }
+.settings-nav{
+  flex: none; width: 172px; min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 10px;
+}
+.settings-tab{
+  width: 100%; padding: 8px 10px;
+  border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--text-2);
+  font-size: 13px; text-align: center; cursor: pointer;
+}
+.settings-tab:hover{ background: var(--hover); color: var(--text); }
+.settings-tab.active{
+  border-color: var(--border-strong);
+  background: var(--surface-2); color: var(--text); font-weight: 600;
+}
+.settings-content{ flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.settings-pane{ flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.settings-pane.hidden{ display: none; }
+.settings-card{ flex: none; }
+.setting-control{ display: flex; align-items: center; gap: 8px; }
+.icon-preview{
+  width: 26px; height: 26px; border-radius: 7px; overflow: hidden;
+  display: inline-grid; place-items: center; flex: none;
+}
+.icon-preview svg{ width: 100%; height: 100%; display: block; }
+.setting-card-head{
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 14px; padding: 12px 0 8px;
+}
+.sc-group-title{ font-size: 12px; font-weight: 600; color: var(--text); margin: 8px 0 2px; }
+.shortcut-row{ display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.shortcut-row + .shortcut-row{ border-top: 1px solid var(--border); }
+.sc-name{ flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-key-btn{
+  flex: none; width: 150px; height: 30px;
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--surface-2); color: var(--text);
+  font-size: 12px; cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.sc-key-btn:hover{ border-color: var(--accent); }
+.sc-key-btn.recording{ border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); color: var(--accent); }
+.sc-key-btn.unset{ color: var(--muted); }
+.sc-default{
+  flex: none; width: 54px; height: 28px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.sc-default:hover:not(:disabled){ background: var(--hover); color: var(--text); }
+.sc-default:disabled{ opacity: .42; cursor: default; }
+.btn-ghost{
+  height: 28px; padding: 0 10px; border: 1px solid transparent;
+  border-radius: 7px; background: transparent; color: var(--text-2);
+  font-size: 12px; cursor: pointer;
+}
+.btn-ghost:hover{ background: var(--hover); color: var(--text); }
+.check-inline{ display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
+.check-inline input{ width: 15px; height: 15px; accent-color: var(--accent); }
+
+/* ---------------- 关于 ---------------- */
+.about-pane{
+  flex: 1; min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 4px; padding: 22px 0 14px;
+}
+.about-pane .app-mark{ width: 96px; height: 96px; border-radius: 22px; margin-bottom: 8px; flex: none; }
+.about-page-name{ font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+.about-page-sub{ font-size: 12.5px; color: var(--muted); }
+.about-page-ver{ font-size: 11.5px; color: var(--muted); }
+.about-links-card{
+  width: min(470px, 100%); margin-top: 18px; padding: 10px 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  display: flex; flex-direction: column;
+}
+.about-row{
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; padding: 7px 0; font-size: 12.5px; min-width: 0;
+}
+.about-row + .about-row{ border-top: 1px solid var(--border); }
+.about-row > span{ color: var(--muted); flex: none; }
+.about-row a{
+  color: var(--text); text-decoration: none; font-size: 12px;
+  padding: 3px 6px; border-radius: 6px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.about-row a:hover{ color: var(--accent); text-decoration: underline; }
+.about-attrib{ margin-top: 14px; font-size: 11.5px; color: var(--muted); text-align: center; }
+
+/* 关于对话框 */
+.dlg-about .about-mark{ width: 72px; height: 72px; border-radius: 18px; margin: 0 auto 8px; }
+.dlg-about .about-links{ margin-top: 12px; font-size: 12px; line-height: 1.9; color: var(--muted); text-align: center; }
+.dlg-about .about-links a{ color: var(--accent); text-decoration: none; }
+
+@media (max-width: 960px){
+  .perf-layout{ flex-direction: column; }
+  .perf-side{ width: auto; max-height: 132px; }
+  .perf-tiles{ flex-direction: row; overflow: auto; }
+  .perf-tile{ width: 170px; flex: none; }
+  .perf-cards{ grid-template-columns: 1fr; }
+  .settings-nav{ width: 120px; }
+}
+@media (max-width: 680px){
+  .settings-split{ flex-direction: column; }
+  .settings-nav{ width: auto; flex-direction: row; max-height: 48px; }
+  .settings-tab{ width: auto; flex: 1; padding: 7px 6px; }
+  .perf-layout{ flex-direction: column; }
+  .perf-side{ max-height: 110px; }
+  .about-row{ flex-direction: column; align-items: flex-start; gap: 2px; }
+  .shortcut-row{ gap: 6px; }
+  .sc-key-btn{ width: 118px; }
+}
+
 </style>
 </head>
 <body>
 
-<div class="window" id="window" role="application" aria-label="任务管理器原型">
+<div class="window" id="window" role="application" aria-label="Flick 任务管理器原型">
 
   <!-- 标题栏：与页面栏合并成一条，包含页面标题、搜索、运行新任务与窗口按钮 -->
+    <!-- 标题栏：与页面栏合并成一条，包含 Flick 标记、页面标题、搜索、运行新任务、暂停、刷新与窗口按钮 -->
   <header class="titlebar">
     <div class="tb-left">
       <button class="side-toggle" id="btn-side" type="button" title="收起侧栏" aria-label="收起侧栏" aria-expanded="true" aria-controls="sidebar"><span class="ic" id="ic-side"></span></button>
       <span class="app-mark" id="app-mark"></span>
-      <span class="tb-title">任务管理器</span>
-      <span class="badge-proto">原型</span>
+      <span class="tb-title">Flick</span>
       <span class="tb-sep"></span>
       <div class="page-head">
         <span class="page-title" id="page-title">进程</span>
@@ -1062,6 +1264,7 @@ button{ color: inherit; }
         <button class="search-clear" id="filter-clear" type="button" aria-label="清除搜索" hidden><span class="ic" id="ic-clear"></span></button>
       </label>
       <button class="icon-btn new-task-btn" id="btn-new-task" type="button" title="运行新任务 (Ctrl+N)" aria-label="运行新任务"><span class="ic" id="ic-new-task"></span><span>运行新任务</span></button>
+      <button class="icon-btn pause-btn" id="btn-pause" type="button" title="暂停采样 (Ctrl+P)" aria-label="暂停采样"><span class="ic" id="ic-pause"></span><span id="pause-label">暂停</span></button>
       <button class="icon-btn" id="btn-refresh" type="button" title="立即刷新 (F5)" aria-label="立即刷新"><span class="ic" id="ic-refresh"></span></button>
       <div class="tb-controls">
         <button class="tb-btn" id="btn-min" type="button" aria-label="最小化" title="最小化"><span class="ic" id="ic-min"></span></button>
@@ -1069,7 +1272,7 @@ button{ color: inherit; }
         <button class="tb-btn close" id="btn-close" type="button" aria-label="关闭" title="关闭"><span class="ic" id="ic-close"></span></button>
       </div>
     </div>
-  </header>
+  </header></header>
 
   <!-- 主体：左侧导航 + 右侧页面 -->
   <div class="shell">
@@ -1130,58 +1333,148 @@ button{ color: inherit; }
       </div>
     </section>
 
-    <!-- 性能页 -->
-    <section class="view hidden" id="view-perf" role="region" aria-label="性能">
-      <div class="perf-meta">
-        <span class="meta-title">系统摘要</span>
-        <span>进程 <b id="pm-procs">--</b></span>
-        <span>线程 <b id="pm-threads">--</b></span>
-        <span>句柄 <b id="pm-handles">--</b></span>
-        <span>当前用户 <b>YG · 管理员</b></span>
-      </div>
-      <div class="perf-grid">
-        <article class="perf-card">
-          <div class="pc-head">
-            <div>
-              <div class="pc-title">CPU</div>
-              <div class="pc-sub">利用率</div>
-            </div>
-            <div class="pc-big"><span id="perf-cpu">--</span><small>%</small></div>
+            <!-- 性能页 -->
+        <section class="view hidden" id="view-perf" role="region" aria-label="性能">
+          <div class="perf-meta">
+            <span class="meta-title">系统摘要</span>
+            <span>进程 <b id="pm-procs">--</b></span>
+            <span>线程 <b id="pm-threads">--</b></span>
+            <span>句柄 <b id="pm-handles">--</b></span>
+            <span>当前用户 <b>YG · 管理员</b></span>
           </div>
-          <div class="chart-box"><canvas id="cpu-chart" aria-label="CPU 使用率曲线"></canvas></div>
-          <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
-          <dl class="pc-stats">
-            <div><dt>逻辑处理器</dt><dd>16</dd></div>
-            <div><dt>基准速度</dt><dd>3.40 GHz</dd></div>
-            <div><dt>正常运行时间</dt><dd id="stat-uptime">--</dd></div>
-            <div><dt>进程</dt><dd id="stat-procs">--</dd></div>
-            <div><dt>线程</dt><dd id="stat-threads">--</dd></div>
-            <div><dt>句柄</dt><dd id="stat-handles">--</dd></div>
-          </dl>
-        </article>
-        <article class="perf-card">
-          <div class="pc-head">
-            <div>
-              <div class="pc-title">内存</div>
-              <div class="pc-sub">使用中 · <span id="perf-mem-used">--</span> GB</div>
-            </div>
-            <div class="pc-big"><span id="perf-mem">--</span><small>%</small></div>
-          </div>
-          <div class="chart-box"><canvas id="mem-chart" aria-label="内存使用率曲线"></canvas></div>
-          <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
-          <dl class="pc-stats">
-            <div><dt>总量</dt><dd>16.0 GB</dd></div>
-            <div><dt>可用</dt><dd id="stat-mem-avail">--</dd></div>
-            <div><dt>已提交</dt><dd id="stat-mem-commit">--</dd></div>
-            <div><dt>已缓存</dt><dd>3.6 GB</dd></div>
-            <div><dt>分页池</dt><dd id="stat-mem-paged">--</dd></div>
-            <div><dt>非分页池</dt><dd id="stat-mem-nonpaged">--</dd></div>
-          </dl>
-        </article>
-      </div>
-    </section>
+          <div class="perf-layout">
+            <aside class="perf-side" aria-label="资源">
+              <div class="perf-side-head">
+                <span class="title">资源</span>
+                <span class="perf-side-actions">
+                  <button class="mini-link" id="perf-all-on" type="button">全部显示</button>
+                  <button class="mini-link" id="perf-all-off" type="button">全部取消</button>
+                </span>
+              </div>
+              <div class="perf-tiles" id="perf-tiles">
+                <button class="perf-tile" type="button" data-perf-toggle="cpu" aria-pressed="true">
+                  <span class="pt-ico" data-icon="cpu"></span><span class="pt-title">CPU</span><span class="pt-val" id="tile-cpu">--%</span><span class="pt-sub">利用率</span>
+                  <canvas id="spark-cpu" aria-hidden="true"></canvas>
+                </button>
+                <button class="perf-tile" type="button" data-perf-toggle="mem" aria-pressed="true">
+                  <span class="pt-ico" data-icon="memory"></span><span class="pt-title">内存</span><span class="pt-val" id="tile-mem">--%</span><span class="pt-sub" id="tile-mem-sub">使用中 · -- GB</span>
+                  <canvas id="spark-mem" aria-hidden="true"></canvas>
+                </button>
+                <button class="perf-tile" type="button" data-perf-toggle="disk" aria-pressed="true">
+                  <span class="pt-ico" data-icon="disk"></span><span class="pt-title">磁盘</span><span class="pt-val" id="tile-disk">--%</span><span class="pt-sub" id="tile-disk-sub">活动时间</span>
+                  <canvas id="spark-disk" aria-hidden="true"></canvas>
+                </button>
+                <button class="perf-tile" type="button" data-perf-toggle="gpu" aria-pressed="true">
+                  <span class="pt-ico" data-icon="gpu"></span><span class="pt-title">GPU</span><span class="pt-val" id="tile-gpu">--%</span><span class="pt-sub" id="tile-gpu-sub">--</span>
+                  <canvas id="spark-gpu" aria-hidden="true"></canvas>
+                </button>
+                <button class="perf-tile" type="button" data-perf-toggle="net" aria-pressed="true">
+                  <span class="pt-ico" data-icon="wifi"></span><span class="pt-title" id="tile-net-title">Wi-Fi</span><span class="pt-val" id="tile-net">--%</span><span class="pt-sub" id="tile-net-sub">--</span>
+                  <canvas id="spark-net" aria-hidden="true"></canvas>
+                </button>
+              </div>
+            </aside>
+            <div class="perf-right">
+              <div class="perf-cards" id="perf-cards">
+                <article class="perf-card" data-perf-card="cpu">
+                  <div class="pc-head">
+                    <div>
+                      <div class="pc-title">CPU</div>
+                      <div class="pc-sub">利用率</div>
+                    </div>
+                    <div class="pc-big"><span id="perf-cpu">--</span><small>%</small></div>
+                  </div>
+                  <div class="chart-box"><canvas id="cpu-chart" aria-label="CPU 使用率曲线"></canvas></div>
+                  <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+                  <dl class="pc-stats">
+                    <div><dt>逻辑处理器</dt><dd>12</dd></div>
+                    <div><dt>基准速度</dt><dd>3.40 GHz</dd></div>
+                    <div><dt>正常运行时间</dt><dd id="stat-uptime">--</dd></div>
+                    <div><dt>进程</dt><dd id="stat-procs">--</dd></div>
+                    <div><dt>线程</dt><dd id="stat-threads">--</dd></div>
+                    <div><dt>句柄</dt><dd id="stat-handles">--</dd></div>
+                  </dl>
+                </article>
 
-        <!-- 应用历史记录 -->
+                <article class="perf-card" data-perf-card="mem">
+                  <div class="pc-head">
+                    <div>
+                      <div class="pc-title">内存</div>
+                      <div class="pc-sub" id="perf-mem-sub">使用中 · -- GB</div>
+                    </div>
+                    <div class="pc-big"><span id="perf-mem">--</span><small>%</small></div>
+                  </div>
+                  <div class="chart-box"><canvas id="mem-chart" aria-label="内存使用率曲线"></canvas></div>
+                  <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+                  <dl class="pc-stats">
+                    <div><dt>总量</dt><dd>16.0 GB</dd></div>
+                    <div><dt>可用</dt><dd id="stat-mem-avail">--</dd></div>
+                    <div><dt>已提交</dt><dd id="stat-mem-commit">--</dd></div>
+                    <div><dt>已用</dt><dd id="stat-mem-used">--</dd></div>
+                    <div><dt>分页池</dt><dd id="stat-mem-paged">--</dd></div>
+                    <div><dt>非分页池</dt><dd id="stat-mem-nonpaged">--</dd></div>
+                  </dl>
+                </article>
+
+                <article class="perf-card" data-perf-card="disk">
+                  <div class="pc-head">
+                    <div>
+                      <div class="pc-title">磁盘</div>
+                      <div class="pc-sub">所有物理磁盘 · 活动时间</div>
+                    </div>
+                    <div class="pc-big"><span id="perf-disk">--</span><small>%</small></div>
+                  </div>
+                  <div class="chart-box"><canvas id="disk-chart" aria-label="磁盘活动时间曲线"></canvas></div>
+                  <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+                  <dl class="pc-stats">
+                    <div><dt>读取</dt><dd id="stat-disk-read">--</dd></div>
+                    <div><dt>写入</dt><dd id="stat-disk-write">--</dd></div>
+                    <div><dt>总容量</dt><dd>953.6 GB</dd></div>
+                    <div><dt>已用</dt><dd id="stat-disk-used">--</dd></div>
+                    <div><dt>可用</dt><dd id="stat-disk-free">--</dd></div>
+                    <div><dt>活动时间</dt><dd id="stat-disk-active">--</dd></div>
+                  </dl>
+                </article>
+
+                <article class="perf-card" data-perf-card="gpu">
+                  <div class="pc-head">
+                    <div>
+                      <div class="pc-title">GPU</div>
+                      <div class="pc-sub" id="gpu-name">Intel UHD Graphics</div>
+                    </div>
+                    <div class="pc-big"><span id="perf-gpu">--</span><small>%</small></div>
+                  </div>
+                  <div class="chart-box"><canvas id="gpu-chart" aria-label="GPU 利用率曲线"></canvas></div>
+                  <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+                  <dl class="pc-stats">
+                    <div><dt>利用率</dt><dd id="stat-gpu-util">--</dd></div>
+                    <div><dt>专用显存</dt><dd id="stat-gpu-ded">--</dd></div>
+                    <div><dt>共享内存</dt><dd id="stat-gpu-shared">--</dd></div>
+                  </dl>
+                </article>
+
+                <article class="perf-card" data-perf-card="net">
+                  <div class="pc-head">
+                    <div>
+                      <div class="pc-title" id="net-title">Wi-Fi</div>
+                      <div class="pc-sub" id="net-name">Intel Wi-Fi 6 AX201</div>
+                    </div>
+                    <div class="pc-big"><span id="perf-net">--</span><small>%</small></div>
+                  </div>
+                  <div class="chart-box"><canvas id="net-chart" aria-label="网络利用率曲线"></canvas></div>
+                  <div class="chart-axis"><span>60 秒前</span><span>现在</span></div>
+                  <dl class="pc-stats">
+                    <div><dt>发送</dt><dd id="stat-net-send">--</dd></div>
+                    <div><dt>接收</dt><dd id="stat-net-recv">--</dd></div>
+                    <div><dt>链路速度</dt><dd id="stat-net-link">--</dd></div>
+                  </dl>
+                </article>
+              </div>
+              <div class="perf-empty" id="perf-empty" hidden>点击左侧资源卡片，选择要显示的内容（可多选）。</div>
+            </div>
+          </div>
+        </section>
+<!-- 应用历史记录 -->
         <section class="view hidden" id="view-history" role="region" aria-label="应用历史记录">
           <div class="table-wrap">
             <table class="ptable" id="history-table" aria-label="应用历史记录"></table>
@@ -1217,36 +1510,122 @@ button{ color: inherit; }
           </div>
         </section>
 
-        <!-- 设置 -->
+                <!-- 设置：左侧目录 + 右侧内容 -->
         <section class="view hidden" id="view-settings" role="region" aria-label="设置">
-          <div class="settings-card">
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">刷新频率</div>
-                <div class="setting-desc">控制进程与性能数据的采样间隔，修改后立即生效</div>
+          <div class="settings-split">
+            <aside class="settings-nav" role="tablist" aria-label="设置分类">
+              <button class="settings-tab active" type="button" role="tab" data-settings-tab="general" aria-selected="true">常规</button>
+              <button class="settings-tab" type="button" role="tab" data-settings-tab="appearance" aria-selected="false">外观</button>
+              <button class="settings-tab" type="button" role="tab" data-settings-tab="shortcuts" aria-selected="false">快捷键</button>
+              <button class="settings-tab" type="button" role="tab" data-settings-tab="about" aria-selected="false">关于</button>
+            </aside>
+            <div class="settings-content">
+              <div class="settings-pane" data-settings-pane="general">
+                <div class="settings-card">
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">语言</div>
+                      <div class="setting-desc">切换界面文字与内置控件语言，立即生效（原型展示主要界面文案）</div>
+                    </div>
+                    <select class="select" id="set-language" aria-label="语言">
+                      <option value="zh_cn">简体中文</option>
+                      <option value="zh_tw">繁體中文</option>
+                      <option value="en_us">English</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">刷新频率</div>
+                      <div class="setting-desc">控制进程与性能数据的采样间隔，修改后立即生效</div>
+                    </div>
+                    <select class="select" id="set-refresh" aria-label="刷新频率">
+                      <option value="500">0.5 秒</option>
+                      <option value="1000" selected>1 秒</option>
+                      <option value="2000">2 秒</option>
+                      <option value="5000">5 秒</option>
+                      <option value="10000">10 秒</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">退出前确认</div>
+                      <div class="setting-desc">点击右上角关闭或选择“退出 Flick”时先弹出确认框；默认关闭</div>
+                    </div>
+                    <label class="check-inline"><input type="checkbox" id="set-confirm-exit"><span>开启</span></label>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">恢复默认设置</div>
+                      <div class="setting-desc">刷新频率、外观、图标、语言、快捷键、性能页显示内容与退出确认都恢复为初始值</div>
+                    </div>
+                    <button class="btn" id="btn-reset-settings" type="button">恢复默认</button>
+                  </div>
+                </div>
               </div>
-              <select class="select" id="set-refresh" aria-label="刷新频率">
-                <option value="500">0.5 秒</option>
-                <option value="1000" selected>1 秒</option>
-                <option value="2000">2 秒</option>
-                <option value="5000">5 秒</option>
-                <option value="10000">10 秒</option>
-              </select>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="setting-title">外观</div>
-                <div class="setting-desc">浅色 / 深色立即生效；跟随系统会随系统主题变化</div>
+
+              <div class="settings-pane hidden" data-settings-pane="appearance">
+                <div class="settings-card">
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">外观</div>
+                      <div class="setting-desc">浅色 / 深色立即生效；跟随系统会随系统主题变化</div>
+                    </div>
+                    <select class="select" id="set-appearance" aria-label="外观">
+                      <option value="system">跟随系统</option>
+                      <option value="light">浅色</option>
+                      <option value="dark">深色</option>
+                    </select>
+                  </div>
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-title">应用图标</div>
+                      <div class="setting-desc">标题栏、关于页与窗口图标使用的样式（原型中立即切换）</div>
+                    </div>
+                    <div class="setting-control">
+                      <span class="icon-preview" id="icon-preview"></span>
+                      <select class="select" id="set-icon" aria-label="应用图标">
+                        <option value="black">黑色</option>
+                        <option value="white">白色</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <select class="select" id="set-appearance" aria-label="外观">
-                <option value="system">跟随系统</option>
-                <option value="light">浅色</option>
-                <option value="dark">深色</option>
-              </select>
+
+              <div class="settings-pane hidden" data-settings-pane="shortcuts">
+                <div class="settings-card" id="shortcuts-card">
+                  <div class="setting-card-head">
+                    <div>
+                      <div class="setting-title">快捷键</div>
+                      <div class="setting-desc">点击当前快捷键后直接按新组合；Esc 取消，Delete 或 Backspace 清除</div>
+                    </div>
+                    <button class="btn-ghost" id="btn-reset-shortcuts" type="button">恢复默认快捷键</button>
+                  </div>
+                  <div class="sc-group-title">页面切换</div>
+                  <div id="shortcut-list-pages"></div>
+                  <div class="sc-group-title">常用操作</div>
+                  <div id="shortcut-list-commands"></div>
+                </div>
+              </div>
+
+              <div class="settings-pane hidden" data-settings-pane="about">
+                <div class="about-pane">
+                  <span class="app-mark" id="about-page-icon"></span>
+                  <div class="about-page-name">Flick</div>
+                  <div class="about-page-sub">轻量 Windows 任务管理器</div>
+                  <div class="about-page-ver">v0.1.0 · 交互原型（演示数据）</div>
+                  <div class="about-links-card">
+                    <div class="about-row"><span>开源地址</span><a href="https://github.com/ueuiuiuu/Flick" target="_blank" rel="noopener noreferrer">https://github.com/ueuiuiuu/Flick</a></div>
+                    <div class="about-row"><span>开源协议</span><a href="https://github.com/ueuiuiuu/Flick/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache License 2.0</a></div>
+                    <div class="about-row"><span>官网</span><a href="https://ueuiuiuu.github.io/Flick/" target="_blank" rel="noopener noreferrer">https://ueuiuiuu.github.io/Flick/</a></div>
+                  </div>
+                  <div class="about-attrib">图标基于 winc App Logo 修改，遵循 Apache-2.0 许可</div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
-      </main>
+</main>
     </div>
   </div>
 
@@ -1265,7 +1644,7 @@ button{ color: inherit; }
         <div class="dropdown" role="menu">
           <button class="mi" type="button" role="menuitem" data-action="new-task"><span class="mi-check"></span><span class="mi-label">新建任务…</span><span class="mi-key">Ctrl+N</span></button>
           <div class="menu-sep" role="separator"></div>
-          <button class="mi" type="button" role="menuitem" data-action="quit"><span class="mi-check"></span><span class="mi-label">退出管理器</span></button>
+          <button class="mi" type="button" role="menuitem" data-action="quit"><span class="mi-check"></span><span class="mi-label">退出 Flick</span><span class="mi-key">Ctrl+Q</span></button>
         </div>
       </div>
       <div class="menu" data-menu="options">
@@ -1293,7 +1672,7 @@ button{ color: inherit; }
       <div class="menu" data-menu="help">
         <button class="menu-trigger" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false">帮助</button>
         <div class="dropdown" role="menu">
-          <button class="mi" type="button" role="menuitem" data-action="about"><span class="mi-check"></span><span class="mi-label">关于任务管理器</span></button>
+          <button class="mi" type="button" role="menuitem" data-action="about"><span class="mi-check"></span><span class="mi-label">关于 Flick</span><span class="mi-key">F1</span></button>
         </div>
       </div>
       <div class="menu" data-menu="process">
@@ -1309,7 +1688,7 @@ button{ color: inherit; }
     </nav>
 
     <div class="sb-right">
-      <span>用户 <b>YG · 管理员</b> · 每 <b id="sb-refresh">1 秒</b>刷新</span>
+      <span>用户 <b>YG · 管理员</b> · <span id="sb-refresh-text">每 1 秒刷新</span></span>
       <span class="demo-pill" title="页面中的进程与数值均为演示数据">演示数据</span>
     </div>
   </footer>
@@ -1327,7 +1706,7 @@ button{ color: inherit; }
 <!-- 最小化恢复条 -->
 <button class="restore-pill" id="restore-pill" type="button" hidden>
   <span class="app-mark" id="rs-mark"></span>
-  任务管理器 · 已最小化
+  Flick · 已最小化
   <span class="pill-hint">点击恢复</span>
 </button>
 
@@ -1384,6 +1763,11 @@ button{ color: inherit; }
   // ============================================================
   const svg = (inner) => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
   const ICON = {
+    pause: svg('<rect x="4.4" y="3" width="2.6" height="10" rx=".8" fill="currentColor" stroke="none"/><rect x="9" y="3" width="2.6" height="10" rx=".8" fill="currentColor" stroke="none"/>'),
+    play: svg('<path d="M5 3.1v9.8L12.8 8 5 3.1Z" fill="currentColor" stroke="none"/>'),
+    disk: svg('<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M2.5 9.2h11M10.6 11.3h.01"/>'),
+    gpu: svg('<rect x="2" y="3" width="12" height="8" rx="1.6"/><path d="M5 13.2h6M8 11v2.2"/><circle cx="8" cy="7" r="1.8"/>'),
+    wifi: svg('<path d="M2 6.3a8.6 8.6 0 0 1 12 0M4.2 8.8a5.4 5.4 0 0 1 7.6 0M6.5 11.2a2.2 2.2 0 0 1 3 0"/><circle cx="8" cy="13" r=".7" fill="currentColor" stroke="none"/>'),
     pulse: svg('<path d="M1.6 8.6h2.6l1.5-4.1 2.6 8 1.6-3.9h4.5"/>'),
     plus: svg('<path d="M8 3v10M3 8h10"/>'),
     gear: svg('<circle cx="8" cy="8" r="2.3"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"/>'),
@@ -1422,6 +1806,58 @@ button{ color: inherit; }
   };
 
   // ============================================================
+  // Flick 图标（丝带字母 F，改自 winc App Logo）
+  // ============================================================
+  const F_MARK = (style = 'black') => {
+    const dark = style !== 'white';
+    return `<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <rect x="52" y="52" width="920" height="918" rx="222" fill="${dark ? '#17181c' : '#f7f8fa'}" ${dark ? '' : 'stroke="#cfd3dc" stroke-width="6"'}/>
+      <path d="M360 240H690A40 40 0 0 1 730 280V310A40 40 0 0 1 690 350H435V445H595A38 38 0 0 1 633 483V512A38 38 0 0 1 595 550H435V744A40 40 0 0 1 395 784H360A40 40 0 0 1 320 744V280A40 40 0 0 1 360 240Z" fill="${dark ? '#f4f5f8' : '#17181c'}"/>
+      <path d="M628 240H730V350H584Z" fill="#5b7ff0"/>
+      <path d="M548 445H633V550H522Z" fill="${dark ? '#b9bcc7' : '#4d5361'}"/>
+    </svg>`;
+  };
+
+  // ============================================================
+  // 快捷键（与真实应用一致：8 项页面切换 + 9 项常用操作）
+  // ============================================================
+  const SHORTCUT_GROUPS = {
+    pages: [
+      ['processes', '进程', 'Alt+1'], ['perf', '性能', 'Alt+2'],
+      ['history', '应用历史记录', 'Alt+3'], ['startup', '启动应用', 'Alt+4'],
+      ['users', '用户', 'Alt+5'], ['details', '详细信息', 'Alt+6'],
+      ['services', '服务', 'Alt+7'], ['settings', '设置', 'Alt+8']
+    ],
+    commands: [
+      ['focus', '聚焦搜索框', 'Ctrl+F'], ['refresh', '立即刷新', 'F5'],
+      ['new-task', '运行新任务', 'Ctrl+N'], ['toggle-pause', '暂停 / 继续采样', 'Ctrl+P'],
+      ['toggle-top', '窗口总在最前', 'Ctrl+T'], ['toggle-dense', '切换列表密度', 'Ctrl+D'],
+      ['toggle-sidebar', '显示 / 隐藏侧栏', 'Ctrl+B'], ['about', '关于 Flick', 'F1'],
+      ['quit', '退出 Flick', 'Ctrl+Q']
+    ]
+  };
+  const SHORTCUT_DEFAULTS = Object.fromEntries(
+    [...SHORTCUT_GROUPS.pages, ...SHORTCUT_GROUPS.commands].map(([id, , key]) => [id, key])
+  );
+
+  function shortcutActionLabel(id) {
+    const item = [...SHORTCUT_GROUPS.pages, ...SHORTCUT_GROUPS.commands].find(([name]) => name === id);
+    return item ? item[1] : id;
+  }
+
+  function eventShortcut(e) {
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    let key = e.key;
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return null;
+    if (key === ' ') key = 'Space';
+    else if (key.length === 1) key = key.toUpperCase();
+    return [...mods, key].join('+');
+  }
+
+  // ============================================================
   // 演示数据（进程指纹：名称/图标/基础占用等）
   // ============================================================
   // [名称, 图标, PID, 用户, 状态, 基础CPU%, 基础内存MB, 线程, 句柄, 描述, 父PID?]
@@ -1442,7 +1878,7 @@ button{ color: inherit; }
     ['Windows 音频设备图形隔离', 'service', 5612, '系统', '运行中', 0.3, 28.9, 12, 302, 'audiodg.exe'],
     ['桌面窗口管理器', 'app', 1712, 'YG', '运行中', 1.6, 86.3, 19, 702, 'dwm.exe · 合成窗口管理器'],
     ['Windows 资源管理器', 'folder', 5244, 'YG', '运行中', 0.7, 112.6, 64, 1482, 'explorer.exe'],
-    ['任务管理器', 'pulse', 8640, 'YG', '运行中', 0.2, 18.4, 6, 286, '轻量任务管理器（本原型）'],
+    ['Flick', 'pulse', 8640, 'YG', '运行中', 0.2, 18.4, 6, 286, '轻量 Windows 任务管理器（本原型）'],
     ['Microsoft Edge', 'browser', 7312, 'YG', '运行中', 2.9, 384.5, 42, 1684, 'Microsoft Edge 浏览器'],
     ['Microsoft Edge (渲染器)', 'browser', 28864, 'YG', '运行中', 0.9, 148.2, 18, 612, 'msedge.exe', 7312],
     ['Microsoft Edge (GPU 进程)', 'browser', 9124, 'YG', '运行中', 0.4, 96.7, 14, 388, 'msedge.exe', 7312],
@@ -1555,7 +1991,20 @@ button{ color: inherit; }
     memHist: [],
     uptimeSec: 2 * 86400 + 6 * 3600 + 12 * 60 + 20,
     lastRefresh: null,
-    filteredCount: 0
+    filteredCount: 0,
+    // Flick 新增状态
+    paused: false,
+    language: 'zh_cn',
+    iconStyle: 'black',
+    confirmExit: false,
+    settingsTab: 'general',
+    shortcuts: { ...SHORTCUT_DEFAULTS },
+    recordingShortcut: null,
+    showPerf: { cpu: true, mem: true, disk: true, gpu: true, net: true },
+    diskActive: 6.2, diskRead: 1.6, diskWrite: 0.7,
+    gpuUtil: 7.4, gpuDedUsed: 0.42, gpuDedTotal: 1.0, gpuShared: 0.68,
+    netSend: 0.24, netRecv: 1.35, netLink: 866, netWireless: true,
+    diskHist: [], gpuHist: [], netHist: []
   };
 
   const els = {
@@ -1607,12 +2056,36 @@ button{ color: inherit; }
     // 状态栏
     sbProcs: $('#sb-procs'), sbCpu: $('#sb-cpu'), sbMem: $('#sb-mem'), sbRefresh: $('#sb-refresh'),
     // 性能页
-    perfCpu: $('#perf-cpu'), perfMem: $('#perf-mem'), perfMemUsed: $('#perf-mem-used'),
+    perfCpu: $('#perf-cpu'), perfMem: $('#perf-mem'), perfMemSub: $('#perf-mem-sub'),
     pmProcs: $('#pm-procs'), pmThreads: $('#pm-threads'), pmHandles: $('#pm-handles'),
     statUptime: $('#stat-uptime'), statProcs: $('#stat-procs'),
     statThreads: $('#stat-threads'), statHandles: $('#stat-handles'),
     statMemAvail: $('#stat-mem-avail'), statMemCommit: $('#stat-mem-commit'),
-    statMemPaged: $('#stat-mem-paged'), statMemNonpaged: $('#stat-mem-nonpaged')
+    statMemPaged: $('#stat-mem-paged'), statMemNonpaged: $('#stat-mem-nonpaged'),
+    // Flick 新增
+    btnPause: $('#btn-pause'), pauseLabel: $('#pause-label'), icPause: $('#ic-pause'),
+    setLanguage: $('#set-language'), setIcon: $('#set-icon'), iconPreview: $('#icon-preview'),
+    setConfirmExit: $('#set-confirm-exit'), btnResetSettings: $('#btn-reset-settings'),
+    btnResetShortcuts: $('#btn-reset-shortcuts'),
+    shortcutListPages: $('#shortcut-list-pages'), shortcutListCommands: $('#shortcut-list-commands'),
+    aboutPageIcon: $('#about-page-icon'),
+    tileCpu: $('#tile-cpu'), tileMem: $('#tile-mem'), tileMemSub: $('#tile-mem-sub'),
+    tileDisk: $('#tile-disk'), tileDiskSub: $('#tile-disk-sub'),
+    tileGpu: $('#tile-gpu'), tileGpuSub: $('#tile-gpu-sub'),
+    tileNet: $('#tile-net'), tileNetTitle: $('#tile-net-title'), tileNetSub: $('#tile-net-sub'),
+    perfDisk: $('#perf-disk'), perfGpu: $('#perf-gpu'), perfNet: $('#perf-net'),
+    gpuName: $('#gpu-name'), netTitle: $('#net-title'), netName: $('#net-name'),
+    statMemUsed: $('#stat-mem-used'),
+    statDiskRead: $('#stat-disk-read'), statDiskWrite: $('#stat-disk-write'),
+    statDiskUsed: $('#stat-disk-used'), statDiskFree: $('#stat-disk-free'), statDiskActive: $('#stat-disk-active'),
+    statGpuUtil: $('#stat-gpu-util'), statGpuDed: $('#stat-gpu-ded'), statGpuShared: $('#stat-gpu-shared'),
+    statNetSend: $('#stat-net-send'), statNetRecv: $('#stat-net-recv'), statNetLink: $('#stat-net-link'),
+    perfAllOn: $('#perf-all-on'), perfAllOff: $('#perf-all-off'),
+    perfEmpty: $('#perf-empty'), perfCards: $('#perf-cards'),
+    diskChart: $('#disk-chart'), gpuChart: $('#gpu-chart'), netChart: $('#net-chart'),
+    sparkCpu: $('#spark-cpu'), sparkMem: $('#spark-mem'), sparkDisk: $('#spark-disk'),
+    sparkGpu: $('#spark-gpu'), sparkNet: $('#spark-net'),
+    sbRefreshText: $('#sb-refresh-text')
   };
 
   // ============================================================
@@ -1893,14 +2366,15 @@ button{ color: inherit; }
       : String(state.processes.length);
     els.sbCpu.textContent = `${Math.round(state.systemCpu)}%`;
     els.sbMem.textContent = `${t.memPct.toFixed(0)}% · ${t.usedGB.toFixed(1)} GB`;
-    els.sbRefresh.textContent = refreshLabel(state.refreshMs);
+    els.sbRefreshText.textContent = state.paused ? '已暂停' : `每 ${refreshLabel(state.refreshMs)}刷新`;
   }
 
   function renderPerf() {
     const t = totals();
     els.perfCpu.textContent = String(Math.round(state.systemCpu));
     els.perfMem.textContent = t.memPct.toFixed(0);
-    els.perfMemUsed.textContent = t.usedGB.toFixed(1);
+    els.perfMemSub.textContent = `使用中 · ${t.usedGB.toFixed(1)} GB`;
+    els.statMemUsed.textContent = `${t.usedGB.toFixed(1)} GB`;
     els.pmProcs.textContent = String(state.processes.length);
     els.pmThreads.textContent = fmtNum(t.threads);
     els.pmHandles.textContent = fmtNum(t.handles);
@@ -1912,6 +2386,59 @@ button{ color: inherit; }
     els.statMemCommit.textContent = `${(t.usedGB * 0.86 + 2.1).toFixed(1)} / 20.0 GB`;
     els.statMemPaged.textContent = `${Math.round(414 + Math.sin(state.uptimeSec / 7) * 6)} MB`;
     els.statMemNonpaged.textContent = `${Math.round(158 + Math.cos(state.uptimeSec / 5) * 4)} MB`;
+
+    // 左侧资源卡片
+    els.tileCpu.textContent = `${Math.round(state.systemCpu)}%`;
+    els.tileMem.textContent = `${t.memPct.toFixed(0)}%`;
+    els.tileMemSub.textContent = `使用中 · ${t.usedGB.toFixed(1)} GB`;
+
+    const diskTotalGB = 953.6, diskUsedGB = 612.4;
+    els.perfDisk.textContent = state.diskActive.toFixed(0);
+    els.tileDisk.textContent = `${state.diskActive.toFixed(0)}%`;
+    els.tileDiskSub.textContent = `读取 ${state.diskRead.toFixed(1)} · 写入 ${state.diskWrite.toFixed(1)} MB/s`;
+    els.statDiskRead.textContent = `${state.diskRead.toFixed(1)} MB/s`;
+    els.statDiskWrite.textContent = `${state.diskWrite.toFixed(1)} MB/s`;
+    els.statDiskUsed.textContent = `${diskUsedGB.toFixed(1)} GB`;
+    els.statDiskFree.textContent = `${(diskTotalGB - diskUsedGB).toFixed(1)} GB`;
+    els.statDiskActive.textContent = `${state.diskActive.toFixed(0)}%`;
+
+    els.perfGpu.textContent = state.gpuUtil.toFixed(0);
+    els.tileGpu.textContent = `${state.gpuUtil.toFixed(0)}%`;
+    els.tileGpuSub.textContent = 'Intel UHD Graphics';
+    els.gpuName.textContent = 'Intel UHD Graphics';
+    els.statGpuUtil.textContent = `${state.gpuUtil.toFixed(0)}%`;
+    els.statGpuDed.textContent = `${state.gpuDedUsed.toFixed(2)} / ${state.gpuDedTotal.toFixed(1)} GB`;
+    els.statGpuShared.textContent = `${state.gpuShared.toFixed(2)} GB`;
+
+    const netPct = netUtil();
+    els.perfNet.textContent = netPct.toFixed(1);
+    els.tileNet.textContent = `${netPct.toFixed(1)}%`;
+    els.tileNetTitle.textContent = state.netWireless ? 'Wi-Fi' : '网络';
+    els.tileNetSub.textContent = `${state.netSend.toFixed(2)} / ${state.netRecv.toFixed(2)} Mbps`;
+    els.netTitle.textContent = state.netWireless ? 'Wi-Fi' : '网络';
+    els.netName.textContent = 'Intel Wi-Fi 6 AX201';
+    els.statNetSend.textContent = `${state.netSend.toFixed(2)} Mbps`;
+    els.statNetRecv.textContent = `${state.netRecv.toFixed(2)} Mbps`;
+    els.statNetLink.textContent = state.netLink >= 1000 ? `${(state.netLink / 1000).toFixed(1)} Gbps` : `${state.netLink} Mbps`;
+
+    syncPerfVisibility();
+  }
+
+  function syncPerfVisibility() {
+    const keys = ['cpu', 'mem', 'disk', 'gpu', 'net'];
+    let any = false;
+    for (const key of keys) {
+      const on = !!state.showPerf[key];
+      if (on) any = true;
+      const tile = document.querySelector(`.perf-tile[data-perf-toggle="${key}"]`);
+      if (tile) tile.setAttribute('aria-pressed', on ? 'true' : 'false');
+      const card = document.querySelector(`.perf-card[data-perf-card="${key}"]`);
+      if (card) card.hidden = !on;
+    }
+    els.perfEmpty.hidden = any;
+    els.perfCards.hidden = !any;
+    els.perfAllOn.disabled = keys.every((k) => state.showPerf[k]);
+    els.perfAllOff.disabled = keys.every((k) => !state.showPerf[k]);
   }
 
   // ============================================================
@@ -2023,10 +2550,11 @@ button{ color: inherit; }
   function pageSubtitle(page) {
     switch (page) {
       case 'processes':
+        if (state.paused) return state.filter.trim() ? `筛选出 ${state.filteredCount} 项 · 已暂停` : `${state.processes.length} 个进程 · 已暂停`;
         return state.filter.trim()
           ? `筛选出 ${state.filteredCount} 项 · 每 ${refreshLabel(state.refreshMs)}刷新`
           : `${state.processes.length} 个进程 · 每 ${refreshLabel(state.refreshMs)}刷新`;
-      case 'perf': return `实时系统性能 · 每 ${refreshLabel(state.refreshMs)}刷新`;
+      case 'perf': return state.paused ? '实时系统性能 · 已暂停' : `实时系统性能 · 每 ${refreshLabel(state.refreshMs)}刷新`;
       case 'history': return '过去 24 小时的应用资源使用情况';
       case 'startup': {
         const on = state.startup.filter((s) => s.enabled).length;
@@ -2041,7 +2569,7 @@ button{ color: inherit; }
         const run = SERVICES_SEED.filter((s) => s.running).length;
         return `${run} 个服务正在运行，共 ${SERVICES_SEED.length} 个`;
       }
-      case 'settings': return '刷新频率与外观';
+      case 'settings': return '常规、外观、快捷键与关于';
       default: return '';
     }
   }
@@ -2143,10 +2671,63 @@ button{ color: inherit; }
     ctx.fillStyle = color; ctx.fill();
   }
 
+  function netUtil() {
+    return clamp(((state.netSend + state.netRecv) / state.netLink) * 100, 0, 100);
+  }
+
+  function drawSpark(canvas, data, colorVar) {
+    if (!canvas) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    if (canvas.width !== pw || canvas.height !== ph) { canvas.width = pw; canvas.height = ph; }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const cs = getComputedStyle(canvas);
+    const color = cs.getPropertyValue(colorVar).trim() || '#2f6fed';
+    const n = 60;
+    const last = data.length ? data[data.length - 1] : 0;
+    let dataMax = 0;
+    const vals = [];
+    for (let i = 0; i < n; i++) {
+      const v = clamp(data[i] ?? last ?? 0, 0, 100);
+      vals.push(v);
+      if (v > dataMax) dataMax = v;
+    }
+    const yMax = Math.max(10, dataMax * 1.15);
+    const pts = vals.map((v, i) => [2 + (i / (n - 1)) * (w - 4), h - 2 - (v / yMax) * (h - 4)]);
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], h);
+    pts.forEach(([x, y]) => ctx.lineTo(x, y));
+    ctx.lineTo(pts[pts.length - 1][0], h);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, withAlpha(color, 0.22));
+    grad.addColorStop(1, withAlpha(color, 0));
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
   function drawCharts() {
     if (state.activePage !== 'perf' || state.minimized) return;
     drawSeries(els.cpuChart, state.cpuHist, '--chart-cpu');
     drawSeries(els.memChart, state.memHist, '--chart-mem');
+    drawSeries(els.diskChart, state.diskHist, '--chart-disk');
+    drawSeries(els.gpuChart, state.gpuHist, '--chart-gpu');
+    drawSeries(els.netChart, state.netHist, '--chart-net');
+    drawSpark(els.sparkCpu, state.cpuHist, '--chart-cpu');
+    drawSpark(els.sparkMem, state.memHist, '--chart-mem');
+    drawSpark(els.sparkDisk, state.diskHist, '--chart-disk');
+    drawSpark(els.sparkGpu, state.gpuHist, '--chart-gpu');
+    drawSpark(els.sparkNet, state.netHist, '--chart-net');
   }
 
   function renderAll() {
@@ -2157,14 +2738,145 @@ button{ color: inherit; }
     renderPerf();
     renderActiveAux();
     els.pageSub.textContent = pageSubtitle(state.activePage);
+    applyLanguage();
     drawCharts();
+  }
+
+
+  // ============================================================
+  // Flick 设置 / 图标 / 快捷键 / 语言 / 暂停
+  // ============================================================
+  function applyIconStyle() {
+    const svgStr = F_MARK(state.iconStyle);
+    ['#app-mark', '#rs-mark', '#quit-mark', '#about-page-icon', '#icon-preview', '#about-mark'].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.innerHTML = svgStr;
+    });
+  }
+
+  function setIconStyle(style) {
+    state.iconStyle = style === 'white' ? 'white' : 'black';
+    if (els.setIcon) els.setIcon.value = state.iconStyle;
+    applyIconStyle();
+    toast(`应用图标样式：${state.iconStyle === 'white' ? '白色' : '黑色'}`);
+  }
+
+  function renderShortcuts() {
+    const row = ([id, label, defaultKey]) => {
+      const recording = state.recordingShortcut === id;
+      const cur = state.shortcuts[id] || '';
+      const text = recording ? '请按快捷键…' : (cur || '未设置');
+      return `<div class="shortcut-row">
+        <span class="sc-name">${esc(label)}</span>
+        <button class="sc-key-btn${recording ? ' recording' : ''}${!recording && !cur ? ' unset' : ''}" type="button" data-shortcut="${id}" title="${recording ? '按 Esc 取消，Delete 或 Backspace 清除' : '点击后按新组合'}">${esc(text)}</button>
+        <button class="sc-default" type="button" data-shortcut-reset="${id}" ${cur === defaultKey ? 'disabled' : ''}>默认</button>
+      </div>`;
+    };
+    els.shortcutListPages.innerHTML = SHORTCUT_GROUPS.pages.map(row).join('');
+    els.shortcutListCommands.innerHTML = SHORTCUT_GROUPS.commands.map(row).join('');
+    if (state.language !== 'zh_cn') applyLanguage($('#shortcuts-card'));
+  }
+
+  function onShortcutClick(e) {
+    const keyBtn = e.target.closest('[data-shortcut]');
+    if (keyBtn) {
+      const id = keyBtn.dataset.shortcut;
+      state.recordingShortcut = state.recordingShortcut === id ? null : id;
+      renderShortcuts();
+      return;
+    }
+    const defBtn = e.target.closest('[data-shortcut-reset]');
+    if (defBtn) {
+      const id = defBtn.dataset.shortcutReset;
+      state.shortcuts[id] = SHORTCUT_DEFAULTS[id];
+      state.recordingShortcut = null;
+      renderShortcuts();
+      syncShortcutLabels();
+      toast(`已恢复“${shortcutActionLabel(id)}”的默认快捷键`);
+    }
+  }
+
+  function syncShortcutLabels() {
+    const map = { 'new-task': 'new-task', 'refresh': 'refresh', 'about': 'about', 'quit': 'quit' };
+    for (const [action, id] of Object.entries(map)) {
+      $$(`#menubar [data-action="${action}"] .mi-key`).forEach((el) => { el.textContent = state.shortcuts[id] || ''; });
+    }
+  }
+
+  function setSettingsTab(tab) {
+    state.settingsTab = tab;
+    $$('.settings-tab').forEach((b) => {
+      const on = b.dataset.settingsTab === tab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('.settings-pane').forEach((p) => p.classList.toggle('hidden', p.dataset.settingsPane !== tab));
+    if (tab === 'shortcuts') renderShortcuts();
+    if (tab === 'about') applyIconStyle();
+  }
+
+  function updatePauseUi() {
+    const p = state.paused;
+    els.pauseLabel.textContent = p ? '继续' : '暂停';
+    els.icPause.innerHTML = p ? ICON.play : ICON.pause;
+    els.btnPause.title = `${p ? '继续采样' : '暂停采样'} (Ctrl+P)`;
+    els.btnPause.setAttribute('aria-label', p ? '继续采样' : '暂停采样');
+  }
+
+  function togglePause() {
+    state.paused = !state.paused;
+    updatePauseUi();
+    if (state.paused) {
+      if (refreshTimer) { window.clearInterval(refreshTimer); refreshTimer = 0; }
+    } else {
+      restartRefreshTimer();
+    }
+    renderAll();
+    toast(state.paused ? '已暂停自动采样' : '已继续自动采样');
+  }
+
+  function resetSettings() {
+    state.refreshMs = 1000;
+    state.appearance = 'system';
+    state.iconStyle = 'black';
+    state.language = 'zh_cn';
+    state.confirmExit = false;
+    state.paused = false;
+    state.shortcuts = { ...SHORTCUT_DEFAULTS };
+    state.recordingShortcut = null;
+    state.showPerf = { cpu: true, mem: true, disk: true, gpu: true, net: true };
+    if (els.setRefresh) els.setRefresh.value = '1000';
+    if (els.setAppearance) els.setAppearance.value = 'system';
+    if (els.setIcon) els.setIcon.value = 'black';
+    if (els.setLanguage) els.setLanguage.value = 'zh_cn';
+    if (els.setConfirmExit) els.setConfirmExit.checked = false;
+    document.documentElement.lang = 'zh-CN';
+    document.documentElement.dataset.theme = state.appearance;
+    updatePauseUi();
+    applyIconStyle();
+    renderShortcuts();
+    syncShortcutLabels();
+    restartRefreshTimer();
+    renderAll();
+    toast('已恢复默认设置');
+  }
+
+  function requestQuit() {
+    if (state.confirmExit) confirmQuit();
+    else doQuit();
   }
 
   // ============================================================
   // 采样（演示：每秒抖动一次；真实实现中这里是 Win32 采样线程）
   // ============================================================
+  function pushHistory(arr, value) {
+    arr.push(clamp(value, 0, 100));
+    if (arr.length > 60) arr.shift();
+  }
+
   function sample(manual) {
     if (state.minimized || state.quit || state.power) return;
+    if (state.paused && !manual) return;
 
     let cpuSum = 0;
     for (const p of state.processes) {
@@ -2182,15 +2894,26 @@ button{ color: inherit; }
     }
     state.systemCpu = clamp(Math.round((cpuSum + 0.3) * 10) / 10, 0, 100);
 
+    // 磁盘 / GPU / Wi-Fi 演示数据（抖动 + 缓慢波动）
+    const t0 = state.uptimeSec;
+    state.diskActive = clamp(Math.round((state.diskActive * 0.6 + (2.6 + state.systemCpu * 0.12 + Math.abs(Math.sin(t0 / 4)) * 3.6 + Math.random() * 1.8) * 0.4) * 10) / 10, 0.4, 96);
+    state.diskRead = clamp(Math.round((state.diskActive * 0.22 + Math.random() * 0.8) * 100) / 100, 0.05, 160);
+    state.diskWrite = clamp(Math.round((state.diskActive * 0.12 + Math.random() * 0.4) * 100) / 100, 0.02, 100);
+    state.gpuUtil = clamp(Math.round((state.gpuUtil * 0.55 + (4 + Math.abs(Math.sin(t0 / 3.4)) * 9 + Math.random() * 4) * 0.45) * 10) / 10, 0.2, 100);
+    state.gpuShared = clamp(Math.round((0.61 + Math.sin(t0 / 5) * 0.06 + Math.random() * 0.03) * 100) / 100, 0.2, 8);
+    state.netSend = clamp(Math.round((state.netSend * 0.5 + (0.08 + Math.random() * 0.35) * 0.5) * 100) / 100, 0.01, 40);
+    state.netRecv = clamp(Math.round((state.netRecv * 0.5 + (0.35 + Math.random() * 1.9) * 0.5) * 100) / 100, 0.02, 900);
+
     const t = totals();
     if (!manual) state.uptimeSec += 1;
 
     const prevC = state.cpuHist.length ? state.cpuHist[state.cpuHist.length - 1] : state.systemCpu;
     const prevM = state.memHist.length ? state.memHist[state.memHist.length - 1] : t.memPct;
-    state.cpuHist.push(clamp(prevC * 0.55 + state.systemCpu * 0.45, 0, 100));
-    state.memHist.push(clamp(prevM * 0.6 + t.memPct * 0.4, 0, 100));
-    if (state.cpuHist.length > 60) state.cpuHist.shift();
-    if (state.memHist.length > 60) state.memHist.shift();
+    pushHistory(state.cpuHist, clamp(prevC * 0.55 + state.systemCpu * 0.45, 0, 100));
+    pushHistory(state.memHist, clamp(prevM * 0.6 + t.memPct * 0.4, 0, 100));
+    pushHistory(state.diskHist, state.diskActive);
+    pushHistory(state.gpuHist, state.gpuUtil);
+    pushHistory(state.netHist, netUtil());
 
     state.lastRefresh = new Date();
     renderAll();
@@ -2203,6 +2926,7 @@ button{ color: inherit; }
   let toastTimer = 0;
   function toast(msg) {
     els.toastText.textContent = msg;
+    applyLanguage(els.toast);
     els.toast.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => els.toast.classList.remove('show'), 2200);
@@ -2324,6 +3048,7 @@ button{ color: inherit; }
 
     dialogState = { overlay, close };
     if (onMount) onMount({ box, bodyEl, foot, close });
+    applyLanguage(box);
 
     requestAnimationFrame(() => {
       if (closed) return;
@@ -2385,6 +3110,7 @@ button{ color: inherit; }
       <button class="mi" type="button" role="menuitem" data-action="kill"><span class="mi-check"></span><span class="mi-label">结束任务</span></button>
       <button class="mi danger" type="button" role="menuitem" data-action="kill-tree"><span class="mi-check"></span><span class="mi-label">结束进程树</span></button>`;
     menu.hidden = false;
+    applyLanguage(menu);
     const r = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - r.width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - r.height - 8))}px`;
@@ -2549,14 +3275,19 @@ button{ color: inherit; }
     body.className = 'dlg-about';
     body.innerHTML = `
       <span class="app-mark about-mark" id="about-mark"></span>
-      <div class="about-name">任务管理器 <span class="badge-proto">原型</span></div>
-      <div class="about-ver">版本 0.1.0（演示原型）</div>
-      <div class="about-note">目标实现：Rust + CPUI，CPU 渲染，无 GPU 依赖。<br>本页面用于确定交互与视觉方向，进程与数值均为模拟数据。</div>`;
-    $('#about-mark', body).innerHTML = ICON.pulse;
+      <div class="about-name">Flick</div>
+      <div class="about-ver">版本 0.1.0 · 交互原型</div>
+      <div class="about-note">Rust + CPUI 打造的轻量 Windows 任务管理器，CPU 渲染、无 GPU 依赖。<br>本页面用于展示交互与视觉效果，进程与数值均为演示数据。</div>
+      <div class="about-links">
+        <a href="https://github.com/ueuiuiuu/Flick" target="_blank" rel="noopener noreferrer">开源地址</a> ·
+        <a href="https://github.com/ueuiuiuu/Flick/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache License 2.0</a> ·
+        <a href="https://ueuiuiuu.github.io/Flick/" target="_blank" rel="noopener noreferrer">官网</a>
+      </div>`;
+    $('#about-mark', body).innerHTML = F_MARK(state.iconStyle);
     showDialog({
-      title: '关于任务管理器',
+      title: '关于 Flick',
       body,
-      width: '380px',
+      width: '420px',
       actions: [{ label: '确定', kind: 'primary', focus: true }]
     });
   }
@@ -2573,8 +3304,8 @@ button{ color: inherit; }
 
   function confirmQuit() {
     showDialog({
-      title: '退出管理器',
-      body: textBlock('确定要退出任务管理器吗？'),
+      title: '退出 Flick',
+      body: textBlock('确定要退出 Flick 吗？'),
       actions: [
         { label: '取消', focus: true },
         { label: '退出', kind: 'danger', onClick: doQuit }
@@ -2692,7 +3423,8 @@ button{ color: inherit; }
   let refreshTimer = 0;
 
   function restartRefreshTimer() {
-    if (refreshTimer) window.clearInterval(refreshTimer);
+    if (refreshTimer) { window.clearInterval(refreshTimer); refreshTimer = 0; }
+    if (state.paused) return;
     refreshTimer = window.setInterval(() => sample(false), state.refreshMs);
   }
 
@@ -2742,7 +3474,7 @@ button{ color: inherit; }
   // ============================================================
   const actions = {
     'new-task': openNewTask,
-    'quit': confirmQuit,
+    'quit': requestQuit,
     'refresh': doRefresh,
     'toggle-top': toggleAlwaysOnTop,
     'view-compact': () => setView(false),
@@ -2753,6 +3485,20 @@ button{ color: inherit; }
     'switch': switchToSelected,
     'kill': () => killSelected(false),
     'kill-tree': () => killSelected(true)
+  };
+
+  const SHORTCUT_ACTIONS = {
+    processes: () => setPage('processes'), perf: () => setPage('perf'),
+    history: () => setPage('history'), startup: () => setPage('startup'),
+    users: () => setPage('users'), details: () => setPage('details'),
+    services: () => setPage('services'), settings: () => setPage('settings'),
+    focus: () => {
+      if (state.activePage === 'perf' || state.activePage === 'settings') setPage('processes');
+      els.filter.focus();
+    },
+    refresh: doRefresh, 'new-task': openNewTask, 'toggle-pause': togglePause,
+    'toggle-top': toggleAlwaysOnTop, 'toggle-dense': () => setView(!state.detailed),
+    'toggle-sidebar': toggleSidebar, about: openAbout, quit: requestQuit
   };
 
   // ============================================================
@@ -2815,8 +3561,12 @@ button{ color: inherit; }
     // 左侧导航收起 / 展开
     els.btnSide.addEventListener('click', toggleSidebar);
 
-    // 左下角设置：刷新频率与外观
+    // 设置页：常规 / 外观 / 快捷键 / 关于
     els.btnSettings.addEventListener('click', () => setPage('settings'));
+    $$('.settings-tab').forEach((tab) => {
+      tab.addEventListener('click', () => setSettingsTab(tab.dataset.settingsTab));
+    });
+    els.setLanguage.addEventListener('change', () => setLanguage(els.setLanguage.value));
     els.setRefresh.addEventListener('change', () => {
       state.refreshMs = Number(els.setRefresh.value) || 1000;
       restartRefreshTimer();
@@ -2825,6 +3575,41 @@ button{ color: inherit; }
     });
     els.setAppearance.addEventListener('change', () => {
       applyAppearance(els.setAppearance.value);
+    });
+    els.setIcon.addEventListener('change', () => setIconStyle(els.setIcon.value));
+    els.setConfirmExit.addEventListener('change', () => {
+      state.confirmExit = els.setConfirmExit.checked;
+      toast(state.confirmExit ? '已开启退出前确认' : '已关闭退出前确认');
+    });
+    els.btnResetSettings.addEventListener('click', resetSettings);
+    els.btnResetShortcuts.addEventListener('click', () => {
+      state.shortcuts = { ...SHORTCUT_DEFAULTS };
+      state.recordingShortcut = null;
+      renderShortcuts();
+      syncShortcutLabels();
+      toast('已恢复默认快捷键');
+    });
+    els.shortcutListPages.addEventListener('click', onShortcutClick);
+    els.shortcutListCommands.addEventListener('click', onShortcutClick);
+    els.btnPause.addEventListener('click', togglePause);
+
+    // 性能页：资源卡片显示切换
+    $$('.perf-tile').forEach((tile) => {
+      tile.addEventListener('click', () => {
+        const key = tile.dataset.perfToggle;
+        state.showPerf[key] = !state.showPerf[key];
+        renderPerf();
+        requestAnimationFrame(() => drawCharts());
+      });
+    });
+    els.perfAllOn.addEventListener('click', () => {
+      for (const key in state.showPerf) state.showPerf[key] = true;
+      renderPerf();
+      requestAnimationFrame(() => drawCharts());
+    });
+    els.perfAllOff.addEventListener('click', () => {
+      for (const key in state.showPerf) state.showPerf[key] = false;
+      renderPerf();
     });
 
     // 进程表格点击/双击/右键（"进程" 与 "详细信息" 两页共用）
@@ -2875,15 +3660,60 @@ button{ color: inherit; }
     // 标题栏按钮
     els.btnMin.addEventListener('click', minimizeWindow);
     els.btnMax.addEventListener('click', toggleMax);
-    els.btnClose.addEventListener('click', confirmQuit);
+    els.btnClose.addEventListener('click', requestQuit);
     els.restorePill.addEventListener('click', restoreWindow);
 
     // 退出 / 电源演示的重开按钮
     $('#btn-reopen').addEventListener('click', () => location.reload());
     els.btnPowerRestart.addEventListener('click', () => location.reload());
 
-    // 键盘
+    // 键盘：快捷键录制优先，其次全局快捷键，再处理 Esc
     document.addEventListener('keydown', (e) => {
+      if (state.recordingShortcut) {
+        const id = state.recordingShortcut;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') {
+          state.recordingShortcut = null;
+          renderShortcuts();
+          toast('已取消快捷键录制');
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          state.shortcuts[id] = '';
+          state.recordingShortcut = null;
+          renderShortcuts();
+          syncShortcutLabels();
+          toast(`已清除“${shortcutActionLabel(id)}”的快捷键`);
+          return;
+        }
+        const combo = eventShortcut(e);
+        if (!combo) return;
+        const parts = combo.split('+');
+        const key = parts[parts.length - 1];
+        const hasMod = parts.includes('Ctrl') || parts.includes('Alt');
+        const isFn = /^F\d{1,2}$/.test(key);
+        if (!hasMod && !isFn) {
+          toast('字母、数字或符号键必须搭配 Ctrl 或 Alt');
+          return;
+        }
+        if (combo === 'Alt+F4' || combo === 'Ctrl+Shift+Esc' || combo === 'Ctrl+Alt+Delete') {
+          toast('该组合键保留给系统');
+          return;
+        }
+        const owner = Object.entries(state.shortcuts).find(([oid, v]) => oid !== id && v === combo);
+        if (owner) {
+          toast(`快捷键 ${combo} 已被“${shortcutActionLabel(owner[0])}”占用`);
+          return;
+        }
+        state.shortcuts[id] = combo;
+        state.recordingShortcut = null;
+        renderShortcuts();
+        syncShortcutLabels();
+        toast(`已将“${shortcutActionLabel(id)}”设置为 ${combo}`);
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (dialogState) { dialogState.close(); e.preventDefault(); return; }
         if (!els.ctxMenu.hidden) { hideContextMenu(); return; }
@@ -2896,25 +3726,24 @@ button{ color: inherit; }
         }
         return;
       }
+
       const typing = document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
-      if (e.key === 'F5') {
-        e.preventDefault();
-        if (typing || dialogState || state.quit || state.power || state.minimized) return;
-        doRefresh();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        if (dialogState || state.quit || state.power || state.minimized) return;
-        openNewTask();
-      }
+      if (typing || dialogState || state.quit || state.power || state.minimized) return;
+
+      const combo = eventShortcut(e);
+      if (!combo) return;
+      const found = Object.entries(state.shortcuts).find(([, v]) => v && v === combo);
+      if (!found) return;
+      const handler = SHORTCUT_ACTIONS[found[0]];
+      if (!handler) return;
+      e.preventDefault();
+      handler();
     });
 
     // 图表尺寸变化 / 主题切换时重绘
     if ('ResizeObserver' in window) {
       const ro = new ResizeObserver(() => drawCharts());
-      ro.observe(els.cpuChart);
-      ro.observe(els.memChart);
+      [els.cpuChart, els.memChart, els.diskChart, els.gpuChart, els.netChart].forEach((c) => { if (c) ro.observe(c); });
     }
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     if (mq.addEventListener) mq.addEventListener('change', () => { drawCharts(); });
@@ -2924,10 +3753,8 @@ button{ color: inherit; }
   // 初始化
   // ============================================================
   function init() {
-    // 图标槽位
-    $('#app-mark').innerHTML = ICON.pulse;
-    $('#rs-mark').innerHTML = ICON.pulse;
-    $('#quit-mark').innerHTML = ICON.pulse;
+    // 图标槽位（Flick 的 F 标记在 applyIconStyle 中按黑白样式写入）
+    applyIconStyle();
     $('#ic-min').innerHTML = ICON.minimize;
     $('#ic-max').innerHTML = ICON.maximize;
     $('#ic-close').innerHTML = ICON.x;
@@ -2956,17 +3783,268 @@ button{ color: inherit; }
     const initMemPct = initMemMB / TOTAL_MB * 100;
     state.cpuHist = Array.from({ length: 60 }, (_, i) => clamp(initCpu + Math.sin(i / 6.5) * 3.2 + (Math.random() - 0.5) * 3, 3, 100));
     state.memHist = Array.from({ length: 60 }, (_, i) => clamp(initMemPct + Math.sin(i / 9) * 0.5, 0, 100));
+    state.diskHist = Array.from({ length: 60 }, (_, i) => clamp(5 + Math.sin(i / 7) * 2.1 + Math.random() * 1.4, 0.4, 96));
+    state.gpuHist = Array.from({ length: 60 }, (_, i) => clamp(7 + Math.sin(i / 5) * 4 + Math.random() * 2.5, 0.2, 100));
+    state.netHist = Array.from({ length: 60 }, (_, i) => clamp(0.25 + Math.abs(Math.sin(i / 4)) * 0.6 + Math.random() * 0.35, 0, 100));
 
     els.tableWrap.classList.toggle('compact', !state.detailed);
     document.documentElement.dataset.theme = state.appearance;
     els.setRefresh.value = String(state.refreshMs);
     els.setAppearance.value = state.appearance;
+    els.setIcon.value = state.iconStyle;
+    els.setLanguage.value = state.language;
+    els.setConfirmExit.checked = state.confirmExit;
+    updatePauseUi();
+    applyIconStyle();
+    renderShortcuts();
+    syncShortcutLabels();
+    setSettingsTab(state.settingsTab);
     updateMenuChecks();
     syncMenuState();
     bindEvents();
 
+    // 便于分享与截图：?page=perf&tab=shortcuts&lang=en_us
+    const params = new URLSearchParams(location.search);
+    const pageParam = params.get('page');
+    if (pageParam) setPage(pageParam);
+    const tabParam = params.get('tab');
+    if (tabParam) setSettingsTab(tabParam);
+    const langParam = params.get('lang');
+    if (langParam) setLanguage(langParam);
     sample(false);
     restartRefreshTimer();
+  }
+
+  // ============================================================
+  // 语言切换：对界面文案做轻量翻译（简中原文 → 繁中 / English）
+  // 演示数据（进程名、发行者等）保持原样，与真实应用“系统返回数据不翻译”一致。
+  // ============================================================
+  function setLanguage(lang) {
+    state.language = ['zh_cn', 'zh_tw', 'en_us'].includes(lang) ? lang : 'zh_cn';
+    document.documentElement.lang = state.language === 'en_us' ? 'en' : state.language === 'zh_tw' ? 'zh-TW' : 'zh-CN';
+    renderShortcuts();
+    renderAll();
+    const msg = state.language === 'en_us' ? 'Language: English' : state.language === 'zh_tw' ? '介面語言：繁體中文' : '界面语言：简体中文';
+    toast(msg);
+  }
+
+  const EN = {
+    // 外壳与导航
+    '进程': 'Processes', '性能': 'Performance', '应用历史记录': 'App history', '启动应用': 'Startup apps',
+    '用户': 'Users', '详细信息': 'Details', '服务': 'Services', '设置': 'Settings',
+    '收起侧栏': 'Collapse sidebar', '展开侧栏': 'Expand sidebar',
+    '运行新任务': 'Run new task', '运行新任务 (Ctrl+N)': 'Run new task (Ctrl+N)',
+    '暂停': 'Pause', '继续': 'Resume', '暂停采样': 'Pause sampling', '继续采样': 'Resume sampling',
+    '暂停采样 (Ctrl+P)': 'Pause sampling (Ctrl+P)', '继续采样 (Ctrl+P)': 'Resume sampling (Ctrl+P)',
+    '立即刷新': 'Refresh now', '立即刷新 (F5)': 'Refresh now (F5)', '刷新': 'Refresh',
+    '最小化': 'Minimize', '最大化': 'Maximize', '还原': 'Restore', '关闭': 'Close', '搜索': 'Search',
+    '清除搜索': 'Clear search', '搜索名称、PID 或用户': 'Search name, PID or user',
+    '搜索应用名称': 'Search app name', '搜索启动项、位置或命令': 'Search startup item, location or command',
+    '搜索服务名称、服务名或状态': 'Search service name, service ID or status',
+    '已置顶': 'Pinned on top', '点击恢复': 'Click to restore',
+    'Flick 任务管理器原型': 'Flick Task Manager prototype', '主菜单': 'Main menu', '主导航': 'Main navigation',
+    '设置分类': 'Settings categories', '资源': 'Resources', '演示数据': 'Demo data',
+    'Flick · 已最小化': 'Flick · minimized',
+    // 菜单
+    '文件': 'File', '新建任务…': 'New task…', '退出 Flick': 'Exit Flick', '选项': 'Options',
+    '总在最前': 'Always on top', '查看': 'View', '小图标': 'Small icons', '详细列表': 'Detailed list',
+    '关机': 'Shut down', '关机…': 'Shut down…', '注销': 'Sign out', '注销…': 'Sign out…',
+    '帮助': 'Help', '关于 Flick': 'About Flick', '切换到此进程': 'Switch to process',
+    '结束任务': 'End task', '结束进程树': 'End process tree', '结束进程': 'End process',
+    '文件 / 选项 / 查看 / 关机 / 帮助 / 进程': 'File / Options / View / Shut down / Help / Processes',
+    // 进程页
+    '所有进程': 'All processes', 'CPU 使用率': 'CPU usage', '内存使用率': 'Memory usage',
+    '当前用户': 'Current user', '管理员 · 会话 1': 'Administrator · Session 1', 'YG · 管理员': 'YG · Administrator',
+    '逻辑处理器': 'Logical processors', '基准速度': 'Base speed', '正常运行时间': 'Uptime',
+    '名称': 'Name', '状态': 'Status', '内存': 'Memory', '线程': 'Threads', '用户名': 'User name',
+    '描述': 'Description', 'CPU 时间': 'CPU time', '平均内存': 'Average memory',
+    '发行者': 'Publisher', '启动影响': 'Startup impact', '启动类型': 'Startup type', '服务名': 'Service ID',
+    '会话': 'Session', '过去 24 小时 CPU 使用率': 'CPU usage over 24 hours',
+    '过去 24 小时的应用资源使用情况': 'App resource usage over 24 hours',
+    '当前登录用户与会话': 'Signed-in users and sessions',
+    '运行中': 'Running', '已挂起': 'Suspended', '未响应': 'Not responding', '受保护': 'Protected',
+    '已停止': 'Stopped', '正在运行': 'Running', '活动': 'Active', '多用户': 'Multiple users',
+    '系统': 'System', '管理员': 'Administrator', '标准用户': 'Standard user', '已启用': 'Enabled',
+    '已禁用': 'Disabled', '高': 'High', '中': 'Medium', '低': 'Low',
+    '没有匹配的应用': 'No matching apps', '没有匹配的启动项': 'No matching startup items',
+    '没有匹配的用户': 'No matching users', '没有匹配的服务': 'No matching services',
+    // 性能页
+    '系统摘要': 'System summary', '全部显示': 'Show all', '全部取消': 'Hide all', '利用率': 'Utilization',
+    '逻辑处理器': 'Logical processors', '基准速度': 'Base speed', '读取': 'Read', '写入': 'Write',
+    '活动时间': 'Active time', '磁盘': 'Disk', '所有物理磁盘 · 活动时间': 'All physical disks · active time',
+    '总容量': 'Capacity', '可用': 'Available', '已用': 'Used', '专用显存': 'Dedicated VRAM',
+    '共享内存': 'Shared memory', '网络': 'Network', '发送': 'Sent', '接收': 'Received', '链路速度': 'Link speed',
+    '总量': 'Total', '已提交': 'Committed', '分页池': 'Paged pool', '非分页池': 'Nonpaged pool',
+    '句柄': 'Handles', '60 秒前': '60 s ago', '现在': 'Now',
+    '点击左侧资源卡片，选择要显示的内容（可多选）。': 'Click a resource tile on the left to choose what to display (multiple allowed).',
+    // 设置
+    '常规': 'General', '外观': 'Appearance', '快捷键': 'Shortcuts', '关于': 'About', '语言': 'Language',
+    '切换界面文字与内置控件语言，立即生效（原型展示主要界面文案）': 'Change the interface language immediately (the prototype translates the main interface text)',
+    '刷新频率': 'Refresh rate', '控制进程与性能数据的采样间隔，修改后立即生效': 'Sampling interval for process and performance data, applied immediately',
+    '退出前确认': 'Confirm before exit', '点击右上角关闭或选择“退出 Flick”时先弹出确认框；默认关闭': 'Ask for confirmation when closing the window or choosing Exit Flick; off by default',
+    '开启': 'On', '恢复默认设置': 'Restore default settings',
+    '刷新频率、外观、图标、语言、快捷键、性能页显示内容与退出确认都恢复为初始值': 'Reset refresh rate, appearance, icon, language, shortcuts, performance sections and exit confirmation to their defaults',
+    '恢复默认': 'Reset', '跟随系统': 'Follow system', '浅色': 'Light', '深色': 'Dark',
+    '浅色 / 深色立即生效；跟随系统会随系统主题变化': 'Light / Dark apply immediately; Follow system follows the Windows theme',
+    '应用图标': 'Application icon', '标题栏、关于页与窗口图标使用的样式（原型中立即切换）': 'Icon style for the title bar, About page and window icon (applied immediately in the prototype)',
+    '黑色': 'Black', '白色': 'White',
+    '点击当前快捷键后直接按新组合；Esc 取消，Delete 或 Backspace 清除': 'Click a shortcut and press the new combination; Esc cancels, Delete or Backspace clears',
+    '恢复默认快捷键': 'Restore default shortcuts', '页面切换': 'Page navigation', '常用操作': 'Common actions',
+    '默认': 'Default', '请按快捷键…': 'Press a shortcut…', '未设置': 'Not set',
+    '聚焦搜索框': 'Focus search', '暂停 / 继续采样': 'Pause / resume sampling', '窗口总在最前': 'Always on top',
+    '切换列表密度': 'Toggle list density', '显示 / 隐藏侧栏': 'Show / hide sidebar',
+    // 关于
+    '轻量 Windows 任务管理器': 'Lightweight Windows Task Manager',
+    'v0.1.0 · 交互原型（演示数据）': 'v0.1.0 · interactive prototype (demo data)',
+    '开源地址': 'Source code', '开源协议': 'License', '官网': 'Website',
+    '图标基于 winc App Logo 修改，遵循 Apache-2.0 许可': 'Icon adapted from the winc App Logo under the Apache License 2.0',
+    '版本 0.1.0 · 交互原型': 'Version 0.1.0 · interactive prototype',
+    // 对话框与提示
+    '新建任务': 'New task', '打开：': 'Open:', '以管理员权限创建此任务': 'Create this task with administrator privileges',
+    '确定': 'OK', '取消': 'Cancel', '退出': 'Exit', '无法结束进程': 'Unable to end process', '知道了': 'Got it',
+    '原型已退出': 'Prototype exited', '重新打开原型': 'Reopen prototype',
+    '正在关机…': 'Shutting down…', '正在注销…': 'Signing out…', '已关机': 'Shut down', '已注销': 'Signed out',
+    '已刷新': 'Refreshed', '已置顶窗口': 'Window pinned on top', '窗口已置顶': 'Window pinned on top',
+    '已取消置顶': 'Window no longer on top', '已切换到详细列表': 'Switched to detailed list',
+    '已切换到小图标视图': 'Switched to small icons', '已恢复默认设置': 'Default settings restored',
+    '已暂停自动采样': 'Automatic sampling paused', '已继续自动采样': 'Automatic sampling resumed',
+    '已取消快捷键录制': 'Shortcut recording cancelled', '已恢复默认快捷键': 'Default shortcuts restored',
+    '已开启退出前确认': 'Exit confirmation enabled', '已关闭退出前确认': 'Exit confirmation disabled',
+    '该组合键保留给系统': 'This shortcut is reserved for the system',
+    '字母、数字或符号键必须搭配 Ctrl 或 Alt': 'Letter, digit or symbol keys need Ctrl or Alt',
+    '已刷新。': 'Refreshed.',
+    '系统中断': 'System interrupts', '安全系统': 'Secure System', '服务主机': 'Service Host',
+    '内存压缩': 'Memory Compression', '本地安全机构进程': 'Local Security Authority Process',
+    'Windows 资源管理器': 'Windows Explorer', '任务管理器': 'Task Manager',
+    '示例：任务管理器原型 · 演示数据': 'Sample: Flick prototype · demo data'
+  };
+
+  const EN_PATTERNS = [
+    [/^(\d+) 个逻辑处理器$/, (m, n) => `${n} logical processors`],
+    [/^(\d+) 个进程 · 每 (.+)刷新$/, (m, n, t) => `${n} processes · every ${enTime(t)}`],
+    [/^筛选出 (\d+) 项 · 每 (.+)刷新$/, (m, n, t) => `${n} matching items · every ${enTime(t)}`],
+    [/^(\d+) 个进程 · 已暂停$/, (m, n) => `${n} processes · paused`],
+    [/^筛选出 (\d+) 项 · 已暂停$/, (m, n) => `${n} matching items · paused`],
+    [/^实时系统性能 · 每 (.+)刷新$/, (m, t) => `Real-time performance · every ${enTime(t)}`],
+    [/^实时系统性能 · 已暂停$/, () => 'Real-time performance · paused'],
+    [/^(\d+) 个进程 · 详细信息$/, (m, n) => `${n} processes · Details`],
+    [/^筛选出 (\d+) 项 · 详细信息$/, (m, n) => `${n} matching items · Details`],
+    [/^(\d+) 个服务正在运行，共 (\d+) 个$/, (m, a, b) => `${a} services running, ${b} total`],
+    [/^已启用 (\d+) 项，共 (\d+) 项$/, (m, a, b) => `${a} of ${b} items enabled`],
+    [/^每 (.+)刷新$/, (m, t) => `every ${enTime(t)}`],
+    [/^刷新频率：每 (.+)刷新$/, (m, t) => `Refresh rate: every ${enTime(t)}`],
+    [/^使用中 · (.+) GB$/, (m, v) => `In use · ${v} GB`],
+    [/^读取 (.+) · 写入 (.+) MB\/s$/, (m, a, b) => `Read ${a} · Write ${b} MB/s`],
+    [/^读取 (.+) MB\/s$/, (m, v) => `Read ${v} MB/s`],
+    [/^写入 (.+) MB\/s$/, (m, v) => `Write ${v} MB/s`],
+    [/^没有匹配“(.+)”的进程$/, (m, q) => `No matching processes for “${q}”`],
+    [/^已恢复“(.+)”的默认快捷键$/, (m, l) => `Restored the default shortcut for “${trEn(l)}”`],
+    [/^已清除“(.+)”的快捷键$/, (m, l) => `Cleared the shortcut for “${trEn(l)}”`],
+    [/^已将“(.+)”设置为 (.+)$/, (m, l, k) => `Set “${trEn(l)}” to ${k}`],
+    [/^快捷键 (.+) 已被“(.+)”占用$/, (m, k, l) => `Shortcut ${k} is already used by “${trEn(l)}”`],
+    [/^应用图标样式：(.+)$/, (m, v) => `App icon style: ${v === '白色' ? 'White' : 'Black'}`],
+    [/^已结束 (\d+) 个进程$/, (m, n) => `Ended ${n} processes`],
+    [/^确定要结束 “(.+)” \(PID (\d+)\) 吗？未保存的数据可能会丢失。$/, (m, n, p) => `End “${n}” (PID ${p})? Unsaved data may be lost.`],
+    [/^确定要结束 “(.+)” \(PID (\d+)\) 及其 (\d+) 个子进程吗？未保存的数据可能会丢失。$/, (m, n, p, c) => `End “${n}” (PID ${p}) and its ${c} child processes? Unsaved data may be lost.`],
+    [/^“(.+)” \(PID (\d+)\) 是受保护的系统进程，当前权限不足或该进程受系统保护。$/, (m, n, p) => `“${n}” (PID ${p}) is a protected system process; current permissions are insufficient or the process is protected by the system.`],
+    [/^已启动 “(.+)”（(.+)）$/, (m, n, mode) => `Started “${n}” (${mode === '管理员权限' ? 'administrator' : 'standard user'})`],
+    [/^刷新频率：每 (.+)$/, (m, t) => `Refresh rate: every ${enTime(t)}`],
+    [/^(\d+) 天 (\d+):(\d+):(\d+)$/, (m, d, h, mi, se) => `${d} d ${h}:${mi}:${se}`],
+    [/^版本 0\.1\.0 · 交互原型$/, () => 'Version 0.1.0 · interactive prototype'],
+    [/^Flick · 已最小化$/, () => 'Flick · minimized']
+  ];
+
+  function enTime(t) {
+    return { '0.5 秒': '0.5 s', '1 秒': '1 s', '2 秒': '2 s', '5 秒': '5 s', '10 秒': '10 s' }[t] || t;
+  }
+
+  function trEn(text) {
+    if (Object.prototype.hasOwnProperty.call(EN, text)) return EN[text];
+    for (const [re, fn] of EN_PATTERNS) {
+      const m = re.exec(text);
+      if (m) return fn(...m);
+    }
+    return text;
+  }
+
+  // OpenCC 风格的常用简体 → 繁体字符表（覆盖界面文案）
+  const TW_PAIRS = `进進 应應 历歷 记記 录錄 设設 详詳 细細 启啟 动動 户戶 务務 运運 营營 当當 逻邏 辑輯 处處 执執 读讀 写寫 总總 内內 专專 显顯 网網 络絡 发發 链鏈 时時 间間 开開 关關 选選 择擇 键鍵 盘盤 码碼 确確 认認 规規 则則 语語 简簡 体體 图圖 标標 风風 浅淺 随隨 统統 暂暫 继繼 续續 帮幫 于於 机機 销銷 称稱 类類 载載 复復 制製 贴貼 邮郵 页頁 览覽 节節 闭閉 双雙 击擊 线線 资資 质質 签簽 档檔 说說 况況 区區 块塊 场場 变變 换換 画畫 为為 个個 们們 会會 这這 里裡 后後 过過 还還 没沒 对對 错錯 误誤 联聯 数數 据據 缓緩 忆憶 讯訊 号號 订訂 阅閱 与與 将將 从從 边邊 缘緣 题題 话話 框框 菜菜 单单 悬懸 计計 监監 视視 动動 启啟 闭閉 窗窗 复復 原原 设設 置置 关關 于於 软軟 件件 硬硬 盘盤 驱驅 器器 网網 络絡 连連 接接 传傳 输輸 延延 迟迟 丢丟 包包 质質 检檢 测測 优優 化化 详詳 情情 细细 统统 业業 现現 实實 际際 态態 钮鈕 锁鎖 验驗 删刪 访訪 问問 输輸 结結 果果 恢恢 初初 始始 示示 显顯 卡卡`.split(' ').filter((p) => p.length === 2);
+  const TW_MAP = Object.fromEntries(TW_PAIRS.map((p) => [p[0], p[1]]));
+
+  function toTW(text) {
+    let out = '';
+    for (const ch of text) out += TW_MAP[ch] || ch;
+    return out;
+  }
+
+  const langRecords = new WeakMap();
+
+  function translateString(original) {
+    if (state.language === 'zh_cn') return original;
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(original);
+    const core = m[2];
+    if (!core) return original;
+    const out = state.language === 'en_us' ? trEn(core) : toTW(core);
+    return m[1] + out + m[3];
+  }
+
+  function applyLanguage(root = document.body) {
+    if (!root) return;
+    const lang = state.language;
+    // 文本节点
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const p = node.parentElement;
+        if (!p) return NodeFilter.FILTER_REJECT;
+        if (/^(SCRIPT|STYLE|TEXTAREA)$/.test(p.tagName)) return NodeFilter.FILTER_REJECT;
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      let rec = langRecords.get(node);
+      if (!rec) {
+        rec = { orig: node.nodeValue, out: node.nodeValue };
+        langRecords.set(node, rec);
+      } else if (node.nodeValue !== rec.out) {
+        rec.orig = node.nodeValue; // 代码更新了文本，重新记录原文
+      }
+      let out;
+      if (lang === 'en_us' && node.parentElement && node.parentElement.tagName === 'TH' && rec.orig.trim() === '用户') {
+        const ws = /^(\s*)/.exec(rec.orig)[1];
+        out = ws + 'User' + rec.orig.slice(ws.length + '用户'.length);
+      } else {
+        out = translateString(rec.orig);
+      }
+      if (node.nodeValue !== out) node.nodeValue = out;
+      rec.out = out;
+    }
+    // 属性（title / aria-label / placeholder）
+    const attrEls = [root, ...root.querySelectorAll('*')];
+    for (const el of attrEls) {
+      if (!el.getAttribute) continue;
+      let recs = langRecords.get(el);
+      if (!recs) {
+        recs = {};
+        langRecords.set(el, recs);
+      }
+      for (const name of ['title', 'aria-label', 'placeholder']) {
+        const cur = el.getAttribute(name);
+        if (cur === null) continue;
+        let rec = recs[name];
+        if (!rec) {
+          rec = { orig: cur, out: cur };
+          recs[name] = rec;
+        } else if (cur !== rec.out) {
+          rec.orig = cur;
+        }
+        const out = translateString(rec.orig);
+        if (cur !== out) el.setAttribute(name, out);
+        rec.out = out;
+      }
+    }
   }
 
   init();
